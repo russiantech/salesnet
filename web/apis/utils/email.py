@@ -53,7 +53,7 @@ def send_email(subject, sender=None, recipients=None, text_body='', html_body=''
     Thread(target=send_async_email, args=(current_app._get_current_object(), msg)).start()
 
 #
-def send_welcome_email(user):
+def welcome_email(user):
     send_email(
         '[Salesnet] . Welcome to Internet of sales!',
         # sender="no-reply@techa.tech",

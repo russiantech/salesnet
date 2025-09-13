@@ -229,8 +229,14 @@ def signup():
             db.session.flush()
             db.session.commit()
 
-            # Send verification email
-            emailer.verify_email(user)
+
+            # Send welcome email & # Send verification email
+            try:
+                emailer.verify_email(user)
+                emailer.welcome_email(user)
+                
+            except Exception as e:
+                print(f"Failed to send welcome email: {e}")
 
             response_data = user.get_summary()
             response_data.update({"redirect": "./auth/signin"})
@@ -867,7 +873,7 @@ def oauth2_callback(provider):
             
             # Send welcome email
             try:
-                emailer.send_welcome_email(user)
+                emailer.welcome_email(user)
             except Exception as e:
                 print(f"Failed to send welcome email: {e}")
         
