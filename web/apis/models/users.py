@@ -195,7 +195,7 @@ class User(db.Model):
             raise ValueError("Username cannot be empty")
         
         # Attempt to fetch the user by either username or user ID
-        user = db.session.query(User).filter(or_(User.username == username, User.email == username, User.id == username)).first()
+        user = db.session.query(User).filter(or_(User.username == username, User.email == username, User.phone == username, User.id == username)).first()
         
         return user
 
@@ -238,7 +238,8 @@ class User(db.Model):
         """
         try:
             # Prepare the additional claims (user summary data)
-            additional_claims = self.get_summary(include_roles=True)
+            # additional_claims = self.get_summary(include_roles=True) # TOO LARGE FOR A COOKIE AND BROWSERS MAY IGNORE.
+            additional_claims = self.get_summary_mini(include_roles=True)
 
             # Add the token type to the claims
             additional_claims["token_type"] = token_type
@@ -250,7 +251,7 @@ class User(db.Model):
                 expiration_time = timedelta(days=10)  # Access token expires in 10 days
             elif token_type == "refresh":
                 expiration_time = timedelta(days=30)  # Refresh token expires in 30 days
-            elif token_type in ("reset_password", "verify_email"):
+            elif token_type in ("reset_password", "recover_password", "verify_email"):
                 expiration_time = timedelta(days=7)  # this token expires in 7 days
             else:
                 raise ValueError(f"Invalid token type: {token_type}")
@@ -267,7 +268,7 @@ class User(db.Model):
             elif token_type == "refresh":
                 # Create the refresh token with a longer expiration time
                 token = create_refresh_token(identity=str(self.email), additional_claims=additional_claims)
-            elif token_type in ("reset_password", "verify_email"):
+            elif token_type in ("reset_password", "recover_password", "verify_email"):
                 # create reset/verify token for passwords using jwt.
                 token = create_access_token(identity=str(self.email), additional_claims=additional_claims)
             else:
@@ -404,6 +405,31 @@ class User(db.Model):
 
         return data
 
+
+    def get_summary_mini(self, **kwargs):
+        data = {
+            'id': self.id,
+            'name': self.name,
+            'username': self.username,
+            'email': self.email,
+            'phone': self.phone,
+            'about_me': self.about_me,
+        
+            "avatar": self.avatar,
+            "cover_image": self.cover_image,
+            
+            "website": self.website, "dob": self.dob.isoformat() if self.dob else None,
+            "languages": [{'id': lang.id, 'name': lang.name, 'code': lang.code} for lang in self.languages],
+
+            # "address": self.address,
+            "created_at": self.created_at.isoformat(),
+            "updated_at": self.updated_at.isoformat(),
+        }
+
+        if kwargs.get('include_roles', True):
+            data['roles'] = self.get_roles() if self.roles else None
+            
+        return data
 
 # Register a callback function that takes whatever object is passed in as the
 # identity when creating JWTs and converts it to a JSON serializable format.

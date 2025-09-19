@@ -1,6 +1,7 @@
 
 from datetime import datetime, timedelta, timezone
 import re, json, secrets, requests, sqlalchemy as sa, traceback
+import string
 # from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from requests.exceptions import ConnectionError, Timeout, RequestException
 from urllib.parse import urlencode
@@ -16,6 +17,7 @@ from web.apis.models.languages import Language
 from web.apis.models.pages import Page
 from web.apis.utils.get_or_create import get_or_create
 from web.apis.utils.decorators import access_required
+from web.apis.utils.uploader import uploader
 from web.apis.utils.users import handle_reset_password, handle_verify_email
 from web.extensions import db, csrf, fake, limiter
 from web.apis.utils.helpers import user_ip
@@ -26,18 +28,21 @@ from web.apis.utils.serializers import (
 )
 
 from web.apis.schemas.user import (
-    enhanced_validation, friendly_error, sanitize_input, signin_schema, signup_schema, request_schema, reset_password_email_schema, 
-    validTokenSchema, change_password_schema, validate_email_format, validate_phone_format, validate_username_format
+    enhanced_validation, friendly_error, sanitize_input, signin_schema, signup_schema, request_schema, recover_password_schema, 
+    process_token_schema, complete_password_reset_schema, validTokenSchema, change_password_schema, validate_email_format, 
+    validate_phone_format, validate_username_format
 )
 
 
 from flask_jwt_extended import get_jwt_identity, jwt_required
 from flask import make_response
-
+from flask_limiter.util import get_remote_address
 
 from web.apis.utils import email as emailer
+from web.apis.utils.redis_service import redis_service
+
 from web.apis.utils.oauth_providers import get_oauth2providers
-from web.extensions import redis as redis_clients
+from web.extensions import redis as redis_clients, logger
 from web.apis import api_bp as user_bp
 
 
@@ -205,13 +210,13 @@ def signup():
         existing_email = db.session.scalar(sa.select(User).where(User.email == data['email']))
         if existing_email:
             # Check if this is a social-only account that can be merged
-            if existing_email.oauth_providers and not existing_email.password_hash:
+            if existing_email.oauth_providers and not existing_email.password:
                 return error_response("An account with this email exists via social login. Please sign in with your social account first, then set a password.")
-            return error_response("An account with this email address already exists.")
+            return error_response("An account with this email address already exists. Try logging in instead if it's yours.")
 
         existing_phone = db.session.scalar(sa.select(User).where(User.phone == data['phone']))
         if existing_phone:
-            return error_response("This phone number is already registered.")
+            return error_response("This phone number is already registered, you probably should try logging in instead instead.")
 
         role = get_or_create(db.session, Role, {'name': "user"}, name="user")[0]
 
@@ -951,8 +956,6 @@ def oauth2_callback(provider):
         return handle_error_redirect(f"Authentication failed: {str(e)}", 500)
     
 
-
-
 # @user_bp.route('/users/callback/<provider>', methods=['GET', 'POST'])
 # @jwt_required(optional=True)
 # @limiter.exempt
@@ -1526,10 +1529,148 @@ def get_linked_accounts():
     except Exception as e:
         return error_response(f"Failed to get linked accounts: {str(e)}", status_code=500)
 
+# @user_bp.route('/users/<user_id>', methods=['PUT', 'POST'])
+# @jwt_required()
+# @limiter.exempt
+# def update_user(user_id):
+#     try:
+#         # Get the user to update
+#         if user_id is not None:
+#             user = User.get_user(username=user_id)
+#             if not user:
+#                 return error_response("User not found.", status_code=404)
+#         else:
+#             user = current_user
+            
+#         data = request.json
+#         if not data:
+#             return error_response("No data provided for update.", status_code=400)
+        
+#         # Sanitize input data
+#         data = sanitize_input(data)
+        
+#         # Restrict access to only the account owner or an admin
+#         if current_user.id != user.id and not getattr(current_user, "is_admin", False):
+#             return error_response("Unauthorized: Only the account owner or admin can update this user.", status_code=403)
+
+#         # Validate individual fields if they are present
+#         if 'email' in data and data['email'] != user.email:
+#             if not validate_email_format(data['email']):
+#                 return error_response("Invalid email format", status_code=400)
+#             if db.session.scalar(sa.select(User).where(User.email == data['email'])):
+#                 return error_response('Please use a different email address')
+        
+#         if 'phone' in data and data['phone'] != user.phone:
+#             if not validate_phone_format(data['phone']):
+#                 return error_response("Phone number must contain only digits (10-15 characters)", status_code=400)
+#             if db.session.scalar(sa.select(User).where(User.phone == data['phone'])):
+#                 return error_response('Please use a different phone number')
+        
+#         if 'username' in data and data['username'] != user.username:
+#             if not validate_username_format(data['username']):
+#                 return error_response("Username must contain only letters, numbers, and underscores (3-30 characters)", status_code=400)
+#             if db.session.scalar(sa.select(User).where(User.username == data['username'])):
+#                 return error_response('Please use a different username')
+
+#         # Validate current password if provided
+#         if 'current_password' in data and not user.check_password(data['current_password']):
+#             return error_response('Current password is incorrect')
+
+#         if 'confirm_password' in data and data['confirm_password'] != data.get('new_password'):
+#             return error_response('Confirm password does not match new password')
+
+#         # Check if this is an email/phone update that requires re-authentication
+#         email_changed = 'email' in data and data['email'] != user.email
+#         phone_changed = 'phone' in data and data['phone'] != user.phone
+#         username_changed = 'username' in data and data['username'] != user.username
+        
+#         # Update user attributes with validation
+#         if 'name' in data:
+#             if data['name'] and not re.match(r"^[a-zA-Z\s'-]{2,100}$", data['name']):
+#                 return error_response("Name must contain only letters, spaces, hyphens, and apostrophes (2-100 characters)")
+#             user.name = data['name']
+        
+#         if 'username' in data:
+#             user.username = data['username']
+#         if 'phone' in data:
+#             user.phone = data['phone']
+#         if 'email' in data:
+#             user.email = data['email']
+#         if 'about_me' in data:
+#             if len(data['about_me']) > 1000:
+#                 return error_response("About me section cannot exceed 1000 characters")
+#             user.about_me = data['about_me']
+#         if 'avatar' in data:
+#             user.avatar = data['avatar']
+        
+#         user.updated_at = func.now()
+        
+#         # Handle DOB update
+#         if 'dob' in data:
+#             if data['dob']:
+#                 try:
+#                     user.dob = datetime.strptime(data['dob'], '%Y-%m-%d').date()
+#                 except ValueError:
+#                     return error_response("Invalid date format. Use YYYY-MM-DD")
+#             else:
+#                 user.dob = None
+        
+#         # Handle languages update
+#         if 'languages' in data:
+#             user.languages = []
+#             for lang_id in data['languages']:
+#                 language = Language.query.get(lang_id)
+#                 if language:
+#                     user.languages.append(language)
+
+#         # Update password only if provided
+#         if 'new_password' in data and data['new_password']:
+#             if len(data['new_password']) < 3:
+#                 return error_response("New password must be at least 8 characters long")
+#             user.set_password(data['new_password'])
+
+#         # Commit changes
+#         db.session.commit()
+        
+#         # Get updated user data
+#         updated_user_data = user.get_summary()
+        
+#         if email_changed or phone_changed or username_changed:
+#             # Generate new tokens for security
+#             access_token = user.make_token(token_type='access')
+#             refresh_token = user.make_token(token_type='refresh')
+
+#             updated_user_data['access_token'] = access_token
+#             updated_user_data['refresh_token'] = refresh_token
+
+#             response = make_response(
+#                 success_response(
+#                     f"{user.username} updated successfully.",
+#                     data=updated_user_data
+#                 )
+#             )
+
+#             # Set cookies for web clients
+#             response.set_cookie('access_token', access_token, httponly=True, secure=True, samesite='Strict')
+#             response.set_cookie('access_token_cookie', access_token, httponly=True, secure=True, samesite='Strict')
+#             response.set_cookie('refresh_token_cookie', refresh_token, httponly=True, secure=True, samesite='Strict')
+#             response.set_cookie('refresh_token', refresh_token, httponly=True, secure=True, samesite='Strict')
+            
+#             return response
+        
+#         return success_response("User updated successfully.", data=updated_user_data)
+    
+#     except Exception as e:
+#         print(f"Error updating user: {e}")
+#         db.session.rollback()
+#         return error_response(f"An error occurred while updating user: {str(e)}")
+
+
 @user_bp.route('/users/<user_id>', methods=['PUT', 'POST'])
+@user_bp.route('/users', methods=['PUT'])
 @jwt_required()
 @limiter.exempt
-def update_user(user_id):
+def update_user(user_id=None):
     try:
         # Get the user to update
         if user_id is not None:
@@ -1539,98 +1680,154 @@ def update_user(user_id):
         else:
             user = current_user
             
-        data = request.json
-        if not data:
+        # Handle both JSON and multipart data
+        data = None
+        has_files = False
+        
+        if request.content_type and 'multipart/form-data' in request.content_type:
+            data = request.form.to_dict()
+            has_files = bool(request.files)
+        elif request.content_type == 'application/json':
+            data = request.json
+        else:
+            # Fallback for other content types
+            data = request.form.to_dict() if request.form else request.json
+            has_files = bool(request.files)
+        
+        if not data and not has_files:
             return error_response("No data provided for update.", status_code=400)
         
-        # Sanitize input data
-        data = sanitize_input(data)
+        # Sanitize input data only if it exists
+        if data:
+            data = sanitize_input(data)
         
         # Restrict access to only the account owner or an admin
         if current_user.id != user.id and not getattr(current_user, "is_admin", False):
             return error_response("Unauthorized: Only the account owner or admin can update this user.", status_code=403)
 
-        # Validate individual fields if they are present
-        if 'email' in data and data['email'] != user.email:
-            if not validate_email_format(data['email']):
-                return error_response("Invalid email format", status_code=400)
-            if db.session.scalar(sa.select(User).where(User.email == data['email'])):
-                return error_response('Please use a different email address')
-        
-        if 'phone' in data and data['phone'] != user.phone:
-            if not validate_phone_format(data['phone']):
-                return error_response("Phone number must contain only digits (10-15 characters)", status_code=400)
-            if db.session.scalar(sa.select(User).where(User.phone == data['phone'])):
-                return error_response('Please use a different phone number')
-        
-        if 'username' in data and data['username'] != user.username:
-            if not validate_username_format(data['username']):
-                return error_response("Username must contain only letters, numbers, and underscores (3-30 characters)", status_code=400)
-            if db.session.scalar(sa.select(User).where(User.username == data['username'])):
-                return error_response('Please use a different username')
+        # Handle your existing validation logic for JSON data
+        if data:
+            # Your existing email validation
+            if 'email' in data and data['email'] != user.email:
+                if not validate_email_format(data['email']):
+                    return error_response("Invalid email format", status_code=400)
+                if db.session.scalar(sa.select(User).where(User.email == data['email'])):
+                    return error_response('Please use a different email address')
+            
+            # Your existing phone validation  
+            if 'phone' in data and data['phone'] != user.phone:
+                if not validate_phone_format(data['phone']):
+                    return error_response("Phone number must contain only digits (10-15 characters)", status_code=400)
+                if db.session.scalar(sa.select(User).where(User.phone == data['phone'])):
+                    return error_response('Please use a different phone number')
+            
+            # Your existing username validation
+            if 'username' in data and data['username'] != user.username:
+                if not validate_username_format(data['username']):
+                    return error_response("Username must contain only letters, numbers, and underscores (3-30 characters)", status_code=400)
+                if db.session.scalar(sa.select(User).where(User.username == data['username'])):
+                    return error_response('Please use a different username')
 
-        # Validate current password if provided
-        if 'current_password' in data and not user.check_password(data['current_password']):
-            return error_response('Current password is incorrect')
+            # Your existing password validation
+            if 'current_password' in data and not user.check_password(data['current_password']):
+                return error_response('Current password is incorrect')
 
-        if 'confirm_password' in data and data['confirm_password'] != data.get('new_password'):
-            return error_response('Confirm password does not match new password')
+            if 'confirm_password' in data and data['confirm_password'] != data.get('new_password'):
+                return error_response('Confirm password does not match new password')
 
-        # Check if this is an email/phone update that requires re-authentication
-        email_changed = 'email' in data and data['email'] != user.email
-        phone_changed = 'phone' in data and data['phone'] != user.phone
-        username_changed = 'username' in data and data['username'] != user.username
-        
-        # Update user attributes with validation
-        if 'name' in data:
-            if data['name'] and not re.match(r"^[a-zA-Z\s'-]{2,100}$", data['name']):
-                return error_response("Name must contain only letters, spaces, hyphens, and apostrophes (2-100 characters)")
-            user.name = data['name']
-        
-        if 'username' in data:
-            user.username = data['username']
-        if 'phone' in data:
-            user.phone = data['phone']
-        if 'email' in data:
-            user.email = data['email']
-        if 'about_me' in data:
-            if len(data['about_me']) > 1000:
-                return error_response("About me section cannot exceed 1000 characters")
-            user.about_me = data['about_me']
-        if 'avatar' in data:
-            user.avatar = data['avatar']
-        
+            # Update user attributes with your existing logic
+            if 'name' in data:
+                if data['name'] and not re.match(r"^[a-zA-Z\s'-]{2,100}$", data['name']):
+                    return error_response(f"Name must contain only letters, spaces, hyphens, and apostrophes (2-100 characters) {data['name']}")
+                user.name = data['name']
+            
+            if 'username' in data:
+                user.username = data['username']
+            if 'phone' in data:
+                user.phone = data['phone']
+            if 'email' in data:
+                user.email = data['email']
+            if 'about_me' in data:
+                if len(data['about_me']) > 1000:
+                    return error_response("About me section cannot exceed 1000 characters")
+                user.about_me = data['about_me']
+            if 'avatar' in data:
+                user.avatar = data['avatar']
+            if 'cover_image' in data:
+                user.cover_image = data['cover_image']
+            if 'website' in data:
+                user.website = data['website']
+            
+            # Your existing DOB handling
+            if 'dob' in data:
+                if data['dob']:
+                    try:
+                        user.dob = datetime.strptime(data['dob'], '%Y-%m-%d').date()
+                    except ValueError:
+                        return error_response("Invalid date format. Use YYYY-MM-DD")
+                else:
+                    user.dob = None
+            
+            # Your existing languages handling
+            if 'languages' in data:
+                user.languages = []
+                for lang_id in data['languages']:
+                    language = Language.query.get(lang_id)
+                    if language:
+                        user.languages.append(language)
+
+            # Your existing password update
+            if 'new_password' in data and data['new_password']:
+                if len(data['new_password']) < 3:
+                    return error_response("New password must be at least 8 characters long")
+                user.set_password(data['new_password'])
+
+        # NEW: Handle file uploads
+        if has_files and request.files:
+            # Handle avatar upload
+            if 'avatar' in request.files:
+                avatar_file = request.files['avatar']
+                if avatar_file and avatar_file.filename:
+                    try:
+                        # Use your existing uploader function
+                        avatar_url, error = uploader(
+                            avatar_file, 
+                            upload_subdir='users/avatars'
+                        )
+                        if error:
+                            return error_response(f"Avatar upload failed: {error}")
+                        user.avatar = avatar_url
+                    except Exception as e:
+                        return error_response(f"Avatar upload failed: {str(e)}")
+            
+            # Handle cover image upload
+            if 'cover_image' in request.files:
+                cover_file = request.files['cover_image']
+                if cover_file and cover_file.filename:
+                    try:
+                        # Use your existing uploader function
+                        cover_url, error = uploader(
+                            cover_file, 
+                            upload_subdir='users/covers'
+                        )
+                        if error:
+                            return error_response(f"Cover image upload failed: {error}")
+                        user.cover_image = cover_url
+                    except Exception as e:
+                        return error_response(f"Cover image upload failed: {str(e)}")
+
         user.updated_at = func.now()
-        
-        # Handle DOB update
-        if 'dob' in data:
-            if data['dob']:
-                try:
-                    user.dob = datetime.strptime(data['dob'], '%Y-%m-%d').date()
-                except ValueError:
-                    return error_response("Invalid date format. Use YYYY-MM-DD")
-            else:
-                user.dob = None
-        
-        # Handle languages update
-        if 'languages' in data:
-            user.languages = []
-            for lang_id in data['languages']:
-                language = Language.query.get(lang_id)
-                if language:
-                    user.languages.append(language)
-
-        # Update password only if provided
-        if 'new_password' in data and data['new_password']:
-            if len(data['new_password']) < 3:
-                return error_response("New password must be at least 8 characters long")
-            user.set_password(data['new_password'])
 
         # Commit changes
         db.session.commit()
         
         # Get updated user data
         updated_user_data = user.get_summary()
+        
+        # Your existing token refresh logic
+        email_changed = 'email' in data and data['email'] != user.email if data else False
+        phone_changed = 'phone' in data and data['phone'] != user.phone if data else False
+        username_changed = 'username' in data and data['username'] != user.username if data else False
         
         if email_changed or phone_changed or username_changed:
             # Generate new tokens for security
@@ -1773,59 +1970,738 @@ def change_password():
     except Exception as e:
         return error_response(f"Unexpected error: {str(e)}", status_code=500)
 
-from flask_expects_json import expects_json
-@user_bp.route("users/reset-password", methods=['POST'])
-@jwt_required(optional=True)
-@expects_json()
-def reset_password():
-    try:
-        # Check if the user is already authenticated (using JWT token)
-        user_identity = get_jwt_identity()  # Attempt to get the current user's identity from the JWT token
-        if user_identity:
-            return error_response("You are already authenticated. No need to try reset of password.", data={"redirect": url_for('showcase.index')})
+# from flask_expects_json import expects_json
+# @user_bp.route("users/recover-password", methods=['POST'])
+# @jwt_required(optional=True)
+# @expects_json()
+# @limiter.exempt
+# def recover_password():
+#     try:
+#         # Check if the user is already authenticated (using JWT token)
+#         user_identity = get_jwt_identity()  # Attempt to get the current user's identity from the JWT token
+#         if user_identity:
+#             return error_response("You are already authenticated. No need to try reset of password.", data={"redirect": url_for('showcase.index')})
 
-        # Parse and validate the JSON request payload
-        data = request.json
-        if not data:
-            return error_response('Invalid request: No JSON data provided.', status_code=400)
+#         # Parse and validate the JSON request payload
+#         data = request.json
+#         if not data:
+#             return error_response('Invalid request: No JSON data provided.', status_code=400)
 
-        try:
-            validate(instance=data, schema=reset_password_email_schema)
-        except ValidationError as ve:
-            return error_response(friendly_error(ve), status_code=400)
+#         try:
+#             validate(instance=data, schema=recover_password_schema)
+#         except ValidationError as ve:
+#             return error_response(friendly_error(ve), status_code=400)
 
-        # Extract email after validation
-        email = data['email']
+#         # Extract email after validation
+#         username = data['username']
 
-        # Handle the password reset logic
-        user = User.query.filter_by(email=email).first()
-        if user:
-            """ 
-            Here, 1. send reset email to users. 2. generate reset-token and link to reset passed in the request data. So that any client can utilize seamlessly.
-            weather they prefer sending same link or customizing their email experience with different client(web, mobile, IOT, desktop etc)
-            """
-            # Generate a 5-character verification code using Faker
-            verification_code = fake.lexify(text='?????').upper()  # Generates a 5-character random string
-            session[email] = verification_code  # Store in session with email as key
-            session['permanent'] = True  # Mark session as permanent
-            # current_app.permanent_session_lifetime = current_app.config['JWT_ACCESS_TOKEN_EXPIRES']
-            current_app.permanent_session_lifetime = timedelta(hours=1)
-            user.verification_code = verification_code # so it can get passed to template in email sender function
+#         # Handle the password reset logic
+#         user = User.get_user(username)
+#         if user:
+#             """ 
+#             Here, 1. send reset email to users. 2. generate reset-token and link to reset passed in the request data. So that any client can utilize seamlessly.
+#             weather they prefer sending same link or customizing their email experience with different client(web, mobile, IOT, desktop etc)
+#             """
+#             # Generate a 5-character verification code using Faker
+#             verification_code = fake.lexify(text='?????').upper()  # Generates a 5-character random string
+#             session[username] = verification_code  # Store in session with email as key
+#             session['permanent'] = True  # Mark session as permanent
+#             # current_app.permanent_session_lifetime = current_app.config['JWT_ACCESS_TOKEN_EXPIRES']
+#             current_app.permanent_session_lifetime = timedelta(hours=1)
+#             user.verification_code = verification_code # so it can get passed to template in email sender function
             
-            emailer.reset_email(user)
-            token = user.make_token(token_type="reset_password")
-            data = {
-                'token': token,
-                "link": url_for('apis.process_token', token=token, email=user.email, _external=True)
-                # 'redirect': url_for('showcase.index')
-                }
-            return success_response('Password reset email sent. You can also send reset token included in this response to user.', data=data)
+#             emailer.reset_email(user)
+#             token = user.make_token(token_type="reset_password")
+#             data = {
+#                 'token': token,
+#                 "link": url_for('apis.process_token', token=token, email=user.email, _external=True)
+#                 # 'redirect': url_for('showcase.index')
+#                 }
+#             return success_response('Password Recover email sent. You can also send reset token included in this response to user.', data=data)
+#         else:
+#             return error_response(f'No user found with the provided username <{username}>.', status_code=404)
+
+#     except Exception as e:
+#         traceback.print_exc()
+#         return error_response(f'An internal server error occurred. Please try again later.', status_code=500)
+
+# v2 of recover-password
+# JSON schema for request validation
+
+
+from flask_expects_json import expects_json
+from jsonschema import ValidationError
+import traceback
+
+# @user_bp.route("/users/recover-password", methods=['POST'])
+# @jwt_required(optional=True)
+# @expects_json(recover_password_schema)
+# @limiter.limit("5 per minute")  # Rate limiting for security
+# def recover_password():
+#     """
+#     Password recovery endpoint that sends reset instructions to user's registered contact.
+    
+#     Expected payload:
+#     {
+#         "username": "user@example.com",  # Can be email, username, or phone
+#         "rememberFor30Days": false       # Optional preference flag
+#     }
+    
+#     Returns:
+#     - 200: Recovery email sent successfully
+#     - 400: Invalid request data
+#     - 404: User not found
+#     - 429: Rate limit exceeded
+#     - 500: Internal server error
+#     """
+#     try:
+#         # Check if user is already authenticated
+#         current_user_identity = get_jwt_identity()
+#         if current_user_identity:
+#             logger.info(f"Authenticated user {current_user_identity} attempted password recovery")
+#             return error_response(
+#                 "You are already signed in. Please sign out first to recover a different account's password.",
+#                 data={"redirect": url_for('showcase.index')},
+#                 status_code=400
+#             )
+
+#         # Get validated request data
+#         data = request.get_json()
+#         username = data['username'].strip()
+#         remember_preference = data.get('rememberFor30Days', False)
+
+#         # Input sanitization
+#         if not username:
+#             return error_response('Username cannot be empty.', status_code=400)
+
+#         # Attempt to find user by username, email, or phone
+#         user = User.get_user(username)  # This method should check all identifier types
+        
+#         if not user:
+#             # Security: Don't reveal whether user exists or not
+#             # Always return success to prevent user enumeration attacks
+#             logger.warning(f"Password recovery attempted for non-existent user: {username}")
+#             return success_response(
+#                 'If an account with that identifier exists, recovery instructions have been sent.',
+#                 data={"message": "Please check your email and phone for recovery instructions."}
+#             )
+
+#         # Verify user account is active
+#         if hasattr(user, 'is_active') and not user.is_active:
+#             logger.warning(f"Password recovery attempted for inactive user: {user.id}")
+#             return success_response(
+#                 'If an account with that identifier exists, recovery instructions have been sent.',
+#                 data={"message": "Please check your email and phone for recovery instructions."}
+#             )
+
+#         # Generate secure verification code
+#         verification_code = fake.lexify(text='?????').upper()
+        
+#         # Store verification code securely
+#         # Consider using Redis or database instead of session for better scalability
+#         cache_key = f"password_recovery:{user.id}"
+#         session[cache_key] = {
+#             'verification_code': verification_code,
+#             'user_id': user.id,
+#             'username': username,
+#             'remember_preference': remember_preference,
+#             'timestamp': datetime.now(timezone.utc).isoformat()
+#         }
+#         session.permanent = True
+#         current_app.permanent_session_lifetime = timedelta(hours=1)
+        
+#         # Set verification code on user object for email template
+#         user.verification_code = verification_code
+#         user.remember_remember_me = remember_preference
+        
+#         # Send recovery email
+#         try:
+#             email_sent = emailer.reset_email(user)
+#             if not email_sent:
+#                 logger.error(f"Failed to send recovery email to user {user.id}")
+#                 return error_response(
+#                     'Unable to send recovery email at this time. Please try again later.',
+#                     status_code=500
+#                 )
+#         except Exception as email_error:
+#             logger.error(f"Email sending error for user {user.id}: {str(email_error)}")
+#             return error_response(
+#                 'Unable to send recovery email at this time. Please try again later.',
+#                 status_code=500
+#             )
+        
+#         # Generate secure reset token
+#         reset_token = user.make_token(token_type="reset_password")
+#         reset_link = url_for('apis.process_token', 
+#                            token=reset_token, 
+#                            email=user.email, 
+#                            _external=True)
+        
+#         # Prepare response data
+#         response_data = {
+#             'token': reset_token,
+#             'link': reset_link,
+#             'expires_in': '1 hour',
+#             'message': 'Recovery instructions sent to your registered email address.'
+#         }
+        
+#         # Log successful recovery attempt
+#         logger.info(f"Password recovery initiated for user {user.id} via {username}")
+        
+#         return success_response(
+#             'Password recovery instructions have been sent. Please check your email.',
+#             data=response_data
+#         )
+
+#     except ValidationError as ve:
+#         logger.warning(f"Invalid recovery request: {str(ve)}")
+#         return error_response(
+#             'Invalid request format. Please check your input.',
+#             status_code=400
+#         )
+    
+#     except Exception as e:
+#         logger.error(f"Password recovery error: {str(e)}")
+#         traceback.print_exc()
+#         return error_response(
+#             'An unexpected error occurred. Please try again later.',
+#             status_code=500
+#         )
+
+def generate_secure_code(length: int = 5) -> str:
+    """Generate cryptographically secure verification code"""
+    alphabet = string.ascii_uppercase + string.digits
+    return ''.join(secrets.choice(alphabet) for _ in range(length))
+
+# @user_bp.route("/users/recover-password", methods=['POST'])
+# @jwt_required(optional=True)
+# @expects_json(recover_password_schema)
+# @limiter.limit("5 per minute")
+# def recover_password():
+#     """
+#     Initiate password recovery process.
+    
+#     Expected payload:
+#     {
+#         "username": "user@example.com",
+#         "rememberFor30Days": false
+#     }
+    
+#     Returns:
+#     - 200: Recovery instructions sent
+#     - 400: Invalid request or already authenticated
+#     - 429: Rate limit exceeded
+#     - 500: Internal server error
+#     """
+#     try:
+#         # Check authentication status
+#         current_user_identity = get_jwt_identity()
+#         if current_user_identity:
+#             logger.info(f"Authenticated user {current_user_identity} attempted password recovery")
+#             return error_response(
+#                 "You are already signed in. Please sign out first to recover a different account's password.",
+#                 data={"redirect": url_for('showcase.index')},
+#                 status_code=400
+#             )
+
+#         # Get and validate request data
+#         data = request.get_json()
+#         username = data['username'].strip()
+#         remember_preference = data.get('rememberFor30Days', False)
+
+#         if not username:
+#             return error_response('Username cannot be empty.', status_code=400)
+
+#         # Rate limiting check
+#         client_ip = get_remote_address()
+#         attempts, allowed = redis_service.increment_rate_limit(
+#             f"{client_ip}:{username}", 
+#             window=300, 
+#             limit=5
+#         )
+        
+#         if not allowed:
+#             logger.warning(f"Rate limit exceeded for recovery attempt: {client_ip}:{username}")
+#             return error_response(
+#                 'Too many recovery attempts. Please try again in 5 minutes.',
+#                 status_code=429
+#             )
+
+#         # Find user by identifier
+#         user = User.get_user(username)
+        
+#         if not user:
+#             # Security: Always return success to prevent user enumeration
+#             logger.warning(f"Password recovery attempted for non-existent user: {username}")
+#             return success_response(
+#                 'If an account exists with that identifier, recovery instructions have been sent.',
+#                 data={"message": "Please check your email for recovery instructions."}
+#             )
+
+#         # Check user account status
+#         if hasattr(user, 'is_active') and not user.is_active:
+#             logger.warning(f"Password recovery attempted for inactive user: {user.id}")
+#             return error_response('Password recovery attempted for inactive user.', 400)
+#             # return success_response(
+#             #     'If an account exists with that identifier, recovery instructions have been sent.',
+#             #     data={"message": "Please check your email for recovery instructions."}
+#             # )
+
+#         # Generate secure verification code
+#         verification_code = generate_secure_code()
+        
+#         # Store recovery data in Redis
+#         recovery_data = {
+#             'verification_code': verification_code,
+#             'user_id': user.id,
+#             'username': username,
+#             'remember_preference': remember_preference,
+#             'client_ip': client_ip,
+#             'user_agent': request.headers.get('User-Agent', 'Unknown')
+#         }
+        
+#         if not redis_service.set_recovery_data(
+#             user.id, 
+#             recovery_data, 
+#             current_app.config['PASSWORD_RECOVERY_CODE_EXPIRY']
+#         ):
+#             logger.error(f"Failed to store recovery data for user {user.id}")
+#             return error_response(
+#                 'Unable to process recovery request. Please try again.',
+#                 status_code=500
+#             )
+        
+#         # Set verification code on user object for email template
+#         user.verification_code = verification_code
+#         user.remember_preference = remember_preference
+        
+#         # Send recovery email
+#         try:
+#             email_sent = emailer.recover_password_email(user)
+#             if not email_sent:
+#                 logger.error(f"Failed to send recovery email to user {user.id}")
+#                 return error_response(
+#                     'Unable to send recovery email. Please try again later.',
+#                     status_code=500
+#                 )
+#         except Exception as email_error:
+#             traceback.print_exc()
+#             logger.error(f"Email sending error for user {user.id}: {str(email_error)}")
+#             return error_response(
+#                 'Unable to send recovery email. Please try again later.',
+#                 status_code=500
+#             )
+        
+#         # Generate secure reset token
+#         reset_token = user.make_token(token_type="reset_password")
+#         reset_link = url_for('users.verify_recovery_code', token=reset_token, _external=True)
+        
+#         # Prepare response
+#         response_data = {
+#             'token': reset_token,
+#             'link': reset_link,
+#             'expires_in': '1 hour',
+#             'next_step': 'Enter the verification code sent to your email'
+#         }
+        
+#         logger.info(f"Password recovery initiated for user {user.id} via {username}")
+        
+#         return success_response(
+#             'Recovery instructions have been sent. Please check your email for the verification code.',
+#             data=response_data
+#         )
+
+#     except ValidationError as ve:
+#         logger.warning(f"Invalid recovery request: {str(ve)}")
+#         return error_response(
+#             'Invalid request format. Please check your input.',
+#             status_code=400
+#         )
+    
+#     except Exception as e:
+#         logger.error(f"Password recovery error: {str(e)}")
+#         traceback.print_exc()
+#         return error_response(
+#             'An unexpected error occurred. Please try again later.',
+#             status_code=500
+#         )
+
+# v2
+
+@user_bp.route("/users/recover-password", methods=['POST'])
+@jwt_required(optional=True)
+@expects_json(recover_password_schema)
+@limiter.limit("15 per minute")
+def recover_password():
+    """
+    Initiate password recovery process with client callback support.
+    
+    Expected payload:
+    {
+        "username": "user@example.com",
+        "rememberFor30Days": false,
+        "callback_url": "https://your-frontend.com/auth/verify-recovery"
+    }
+    
+    Headers (optional):
+    - X-Callback-URL: Alternative way to specify callback URL
+    - Origin: Will be used as fallback for callback URL construction
+    """
+    try:
+        # Check authentication status
+        current_user_identity = get_jwt_identity()
+        if current_user_identity:
+            logger.info(f"Authenticated user {current_user_identity} attempted password recovery")
+            return error_response(
+                "You are already signed in. Please sign out first to recover a different account's password.",
+                data={"redirect": url_for('showcase.index')},
+                status_code=400
+            )
+
+        # Get and validate request data
+        data = request.get_json()
+        username = data['username'].strip()
+        remember_preference = data.get('rememberFor30Days', False)
+        
+        # Get callback URL from multiple sources with priority
+        # callback_url = (
+        #     data.get('callback_url') or 
+        #     request.headers.get('X-Callback-URL') or
+        #     self._construct_default_callback_url()
+        # )
+        
+        callback_url = (
+            data.get('callback_url')
+            or request.headers.get('X-Callback-URL')
+            or _construct_default_callback_url()
+        )
+
+        if not username:
+            return error_response('Username cannot be empty.', status_code=400)
+
+        # Validate callback URL
+        if callback_url and not _is_valid_callback_url(callback_url):
+            return error_response('Invalid callback URL provided.', status_code=400)
+
+        # Rate limiting check
+        client_ip = get_remote_address()
+        attempts, allowed = redis_service.increment_rate_limit(
+            f"{client_ip}:{username}", 
+            window=300, 
+            limit=5
+        )
+        
+        if not allowed:
+            logger.warning(f"Rate limit exceeded for recovery attempt: {client_ip}:{username}")
+            return error_response(
+                'Too many recovery attempts. Please try again in 5 minutes.',
+                status_code=429
+            )
+
+        # Find user by identifier
+        user = User.get_user(username)
+        
+        if not user:
+            # Security: Always return success to prevent user enumeration
+            logger.warning(f"Password recovery attempted for non-existent user: {username}")
+            return success_response(
+                'If an account exists with that identifier, recovery instructions have been sent.',
+                data={"message": "Please check your email for recovery instructions."}
+            )
+
+        # Check user account status
+        if hasattr(user, 'is_active') and not user.is_active:
+            logger.warning(f"Password recovery attempted for inactive user: {user.id}")
+            return error_response('Account is inactive. Please contact support.', status_code=400)
+
+        # Generate secure verification code
+        verification_code = generate_secure_code()
+        
+        # Generate secure reset token
+        recover_token = user.make_token(token_type="recover_password")
+        
+        # Construct recovery link
+        if callback_url:
+            # Use client-specified callback URL
+            recovery_link = f"{callback_url.rstrip('/')}?token={recover_token}"
         else:
-            return error_response(f'No user found with the provided email <{email}>.', status_code=404)
+            # Fallback to backend route (for direct API usage)
+            recovery_link = url_for('users.process_token', token=recover_token, _external=True)
+        
+        print(recover_token, recovery_link)
+        # Store recovery data in Redis
+        recovery_data = {
+            'verification_code': verification_code,
+            'user_id': user.id,
+            'username': username,
+            'remember_preference': remember_preference,
+            'client_ip': client_ip,
+            'user_agent': request.headers.get('User-Agent', 'Unknown'),
+            'callback_url': callback_url,
+            'recovery_link': recovery_link,
+            'token': recover_token
+        }
+        
+        if not redis_service.set_recovery_data(
+            user.id, 
+            recovery_data, 
+            current_app.config['PASSWORD_RECOVERY_CODE_EXPIRY']
+        ):
+            logger.error(f"Failed to store recovery data for user {user.id}")
+            return error_response(
+                'Unable to process recovery request. Please try again.',
+                status_code=500
+            )
+        
+        # Prepare user object for email template
+        user.verification_code = verification_code
+        user.remember_preference = remember_preference
+        user.recovery_link = recovery_link
+        user.recovery_token = recover_token
+        user.client_ip = client_ip
+        user.user_agent = request.headers.get('User-Agent', 'Unknown')
+        
+        # Send recovery email
+        try:
+            email_sent = emailer.recover_password_email(user)
+            if not email_sent:
+                logger.error(f"Failed to send recovery email to user <{user.email, user.id, email_sent}>")
+                return error_response(
+                    'Unable to send recovery email. Please try again later.',
+                    status_code=500
+                )
+                
+        except Exception as email_error:
+            traceback.print_exc()
+            logger.error(f"Email sending error for user {user.id}: {str(email_error)}")
+            return error_response(
+                'Unable to send recovery email. Please try again later.',
+                status_code=500
+            )
+        
+        # Prepare response
+        response_data = {
+            'token': recover_token,
+            'recovery_link': recovery_link,
+            'expires_in': '1 hour',
+            'next_step': 'Check your email for the verification code and recovery link',
+            'callback_url': callback_url
+        }
+        
+        logger.info(f"Password recovery initiated for user {user.id} via {username}")
+        
+        return success_response(
+            'Recovery instructions have been sent to your email. Please check your inbox.',
+            data=response_data
+        )
+
+    except ValidationError as ve:
+        logger.warning(f"Invalid recovery request: {str(ve)}")
+        return error_response(
+            'Invalid request format. Please check your input.',
+            status_code=400
+        )
+    
+    except Exception as e:
+        logger.error(f"Password recovery error: {str(e)}")
+        traceback.print_exc()
+        return error_response(
+            'An unexpected error occurred. Please try again later.',
+            status_code=500
+        )
+
+def _construct_default_callback_url():
+    """Construct default callback URL from request origin"""
+    origin = request.headers.get('Origin') or request.headers.get('Referer', '')
+    if origin:
+        from urllib.parse import urlparse
+        parsed = urlparse(origin)
+        base_url = f"{parsed.scheme}://{parsed.netloc}"
+        return f"{base_url}/auth/verify-recovery"
+    return None
+
+def _is_valid_callback_url(url):
+    """Validate callback URL against whitelist"""
+    from urllib.parse import urlparse
+    
+    ALLOWED_CALLBACK_DOMAINS = current_app.config.get('ALLOWED_CALLBACK_DOMAINS', [
+        'localhost',
+        '127.0.0.1',
+        'salesnet.ng',
+        'api.salesnet.ng'
+    ])
+    
+    try:
+        parsed = urlparse(url)
+        domain = parsed.netloc.lower()
+        
+        # Remove port if present
+        if ':' in domain:
+            domain = domain.split(':')[0]
+            
+        return any(
+            domain == allowed or domain.endswith(f'.{allowed}')
+            for allowed in ALLOWED_CALLBACK_DOMAINS
+        )
+    except Exception:
+        return False
+
+
+@user_bp.route("/users/verify-recovery-code", methods=['POST'])
+@jwt_required(optional=True)
+@expects_json(process_token_schema)
+@limiter.limit("10 per minute")
+def verify_recovery_code():
+    """
+    Verify recovery code and optionally complete password reset.
+    
+    Expected payload:
+    {
+        "token": "recovery_token",
+        "verification_code": "ABC12",
+        "new_password": "optional_new_password",
+        "confirm_password": "optional_confirmation"
+    }
+    """
+    try:
+        data = request.get_json()
+        token = data['token']
+        verification_code = data.get('verification_code', '').upper()
+        new_password = data.get('new_password')
+        confirm_password = data.get('confirm_password')
+
+        # Validate token
+        valid_token = User.check_token(token)
+        if not valid_token or valid_token.get("token_type") != 'recover_password':
+            return error_response('Invalid or expired token.', status_code=400)
+
+        # Find user
+        email = valid_token.get('email')
+        user = User.get_user(email)
+        if not user:
+            return error_response('User not found.', status_code=404)
+
+        # Get recovery data from Redis
+        recovery_data = redis_service.get_recovery_data(user.id)
+        if not recovery_data:
+            return error_response(
+                'Recovery session expired. Please start the recovery process again.',
+                status_code=400
+            )
+
+        # Verify code
+        if not verification_code:
+            return error_response('Verification code is required.', status_code=400)
+
+        stored_code = recovery_data.get('verification_code')
+        if stored_code != verification_code:
+            logger.warning(f"Invalid recovery code attempt for user {user.id}")
+            # return error_response(f'Invalid verification code. {stored_code, verification_code}', status_code=400)
+            return error_response(f'Invalid verification code.', status_code=400)
+
+        # If passwords provided, complete the reset
+        if new_password and confirm_password:
+            if new_password != confirm_password:
+                return error_response('Passwords do not match.', status_code=400)
+            
+            # Update password
+            user.set_password(new_password)
+            user.save()
+            
+            # Clean up recovery data
+            redis_service.delete_recovery_data(user.id)
+            
+            logger.info(f"Password successfully reset for user {user.id}")
+            
+            return success_response(
+                'Password has been successfully reset. You can now sign in with your new password.',
+                data={"redirect": url_for('auth.signin')}
+            )
+        
+        # Just verification, return success for next step
+        return success_response(
+            'Verification code confirmed. You can now set your new password.',
+            data={
+                "verified": True,
+                "token": token,
+                "next_step": "Set your new password"
+            }
+        )
 
     except Exception as e:
+        logger.error(f"Recovery verification error: {str(e)}")
         traceback.print_exc()
-        return error_response(f'An internal server error occurred. Please try again later.', status_code=500)
+        return error_response(
+            'An error occurred during verification. Please try again.',
+            status_code=500
+        )
+
+@user_bp.route("/users/complete-password-reset", methods=['POST'])
+@jwt_required(optional=True)
+@expects_json(complete_password_reset_schema)
+@limiter.limit("10 per minute")
+def complete_password_reset():
+    """Complete password reset after code verification."""
+    try:
+        data = request.get_json()
+        token = data['token']
+        verification_code = data['verification_code'].upper()
+        new_password = data['new_password']
+        confirm_password = data['confirm_password']
+
+        # Validation
+        if not all([token, verification_code, new_password, confirm_password]):
+            return error_response('All fields are required.', status_code=400)
+
+        # Password confirmation check
+        if new_password != confirm_password:
+            return error_response('Passwords do not match.', status_code=400)
+
+        # Validate token
+        valid_token = User.check_token(token)
+        if not valid_token or valid_token.get("token_type") != 'recover_password':
+            return error_response('Invalid or expired token.', status_code=400)
+
+        # Find user
+        email = valid_token.get('email')
+        user = User.query.filter_by(email=email).first()
+        if not user:
+            return error_response('User not found.', status_code=404)
+
+        # Get and verify recovery data
+        recovery_data = redis_service.get_recovery_data(user.id)
+        if not recovery_data:
+            return error_response(
+                'Recovery session expired. Please start over.',
+                status_code=400
+            )
+
+        if recovery_data.get('verification_code') != verification_code:
+            return error_response('Invalid verification code.', status_code=400)
+
+        # Update password
+        user.set_password(new_password)
+        db.session.commit()
+        
+        # Clean up
+        redis_service.delete_recovery_data(user.id)
+        
+        logger.info(f"Password reset completed for user {user.id}")
+        
+
+        return success_response(
+            'Password successfully reset. You can now sign in with your new password.',
+            data={"redirect": "/auth/signin"}
+        )
+
+    except Exception as e:
+        logger.error(f"Password reset completion error: {str(e)}")
+        traceback.print_exc()
+        return error_response(
+            'Failed to reset password. Please try again.',
+            status_code=500
+        )
+
 
 # # Unified route to handle all token-related actions (reset password, email verification, etc.)
 @user_bp.route("/users/process-token/<token>", methods=['GET', 'POST'])

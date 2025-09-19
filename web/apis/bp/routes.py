@@ -14,6 +14,27 @@ def site_map():
         links.append({'url': rule.rule, 'view': rule.endpoint})
     return jsonify(links), 200
 
+@test_bp.route('/test-recovery-temp')
+def test_recovery_email_temp():
+    try:
+        return render_template('email/recover_password.html')
+    except Exception as e:
+        return f"test-recovery-temp error: {str(e)}"
+    
+@test_bp.route('/test-email3')
+def test_email3():
+    try:
+        msg = Message(
+            'Test Email',
+            sender=app.config['MAIL_USERNAME'],
+            recipients=['jameschristo962@gmail.com']
+        )
+        msg.body = 'Test email body, suffering somebody since.'
+        mail.send(msg)
+        return "Email sent successfully!"
+    except Exception as e:
+        return f"Email failed: {str(e)}"
+
 @test_bp.route("/test-email")
 def test_email():
     try:
@@ -23,7 +44,7 @@ def test_email():
             # recipients=["chrisjsmez@gmail.com", "jameschristo962@gmail.com"], 
             recipients=["chrisjsmez@gmail.com", "jameschristo962@gmail.com"], 
             text_body="Hello! This is a plain-text test email.",
-            html_body="<p>Hello! This is a <b>test</b> email from <i>SalesNet</i>.</p>"
+            html_body="<p>Hello! This is a <b>test</b> email from <i>SalesNet</i> ON SUNDAY!!!.</p>"
         )
         return jsonify({"message": f"Test email sent successfully! Sender: {current_app.config.get('MAIL_DEFAULT_SENDER')}, Recipients: {['Techa <' + r + '>' for r in ['chrisjsmez@gmail.com', 'jameschristo962@gmail.com']]}" }), 200
     except Exception as e:
@@ -135,6 +156,7 @@ def send_email(subject, sender=None, recipients=None, text_body='', html_body=''
     """
     send_email_async(subject, sender, recipients, text_body, html_body)
 
+
 # Updated route implementations
 @test_bp.route("/test-email1")
 def test_email2():
@@ -145,7 +167,7 @@ def test_email2():
             subject="Test Email from SalesNet",
             recipients=["chrisjsmez@gmail.com", "jameschristo962@gmail.com"], 
             text_body="Hello! This is a plain-text test email.",
-            html_body="<p>Hello! This is a <b>test</b> email from <i>SalesNet</i>.</p>"
+            html_body="<p>Hello! This is a <b>test</b> email from <i>SalesNet</i>.locals</p>"
         )
         
         if success:

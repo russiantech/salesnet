@@ -1,5 +1,5 @@
 # V_02
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import traceback, time
 from flask import request
 from flask_caching import logger
@@ -626,104 +626,216 @@ def create_order():
 #         db.session.rollback()
 #         return error_response(f"An error occurred: {str(e)}", 500)
 
-@order_bp.route('/orders', methods=['GET'])
-@jwt_required(optional=True)
-@limiter.limit("10/second")
-@access_required('dev', 'user', 'admin')
-def orders():
-    try:
-        # If not admin/dev, redirect to user-specific endpoint
-        # if not (current_user.is_admin or current_user.is_dev):
-        #     return my_orders(current_user.id)
+# @order_bp.route('/orders', methods=['GET'])
+# @jwt_required(optional=True)
+# @limiter.limit("10/second")
+# @access_required('dev', 'user', 'admin')
+# def orders():
+#     try:
+#         # If not admin/dev, redirect to user-specific endpoint
+#         if not (current_user.is_admin or current_user.is_dev):
+#             return my_orders(current_user.id)
 
-        # Admin/dev logic
+#         # Admin/dev logic
+#         page = request.args.get('page', 1, type=int)
+#         page_size = request.args.get('page_size', 5, type=int)
+#         status = request.args.get('status')
+#         timeframe = request.args.get('timeframe', 'all-time')
+        
+#         query = Order.query.order_by(desc(Order.created_at))
+        
+#         # Apply filters
+#         if status:
+#             query = query.filter(Order.status == status)
+        
+#         # Apply timeframe
+#         now = func.now()
+#         if timeframe == 'last-year':
+#             query = query.filter(Order.created_at >= now - timedelta(days=365))
+#         elif timeframe == 'last-3-months':
+#             query = query.filter(Order.created_at >= now - timedelta(days=90))
+#         elif timeframe == 'last-30-days':
+#             query = query.filter(Order.created_at >= now - timedelta(days=30))
+#         elif timeframe == 'last-week':
+#             query = query.filter(Order.created_at >= now - timedelta(days=7))
+        
+#         orders_paginated = query.paginate(page=page, per_page=page_size, error_out=False)
+        
+#         data = PageSerializer(
+#             pagination_obj=orders_paginated,
+#             resource_name="orders",
+#             include_order_items=True,
+#             include_users=True
+#         ).get_data()
+        
+#         return success_response("Orders fetched successfully", data=data)
+    
+#     except Exception as e:
+#         traceback.print_exception(e)
+#         db.session.rollback()
+#         return error_response(f"An error occurred: {str(e)}", 500)
+
+
+# @order_bp.route('/orders', methods=['GET'])
+# @jwt_required(optional=True)
+# @limiter.limit("10/second")
+# @access_required('dev', 'user', 'admin')
+# def orders():
+#     try:
+#         page = request.args.get('page', 1, type=int)
+#         page_size = request.args.get('page_size', 5, type=int)
+#         status = request.args.get('status')
+#         timeframe = request.args.get('timeframe', 'all-time')
+
+#         # ✅ Check user role
+#         if current_user.is_admin or current_user.is_dev:
+#             query = Order.query.order_by(desc(Order.created_at))
+#         else:
+#             # ✅ Regular users only see their own orders
+#             query = Order.query.filter(Order.user_id == current_user.id).order_by(desc(Order.created_at))
+
+#         # Apply filters
+#         if status:
+#             query = query.filter(Order.status == status)
+
+#         now = func.now()
+#         if timeframe == 'last-year':
+#             query = query.filter(Order.created_at >= now - timedelta(days=365))
+#         elif timeframe == 'last-3-months':
+#             query = query.filter(Order.created_at >= now - timedelta(days=90))
+#         elif timeframe == 'last-30-days':
+#             query = query.filter(Order.created_at >= now - timedelta(days=30))
+#         elif timeframe == 'last-week':
+#             query = query.filter(Order.created_at >= now - timedelta(days=7))
+
+#         orders_paginated = query.paginate(page=page, per_page=page_size, error_out=False)
+
+#         data = PageSerializer(
+#             pagination_obj=orders_paginated,
+#             resource_name="orders",
+#             include_order_items=True,
+#             include_users=True
+#         ).get_data()
+
+#         return success_response("Orders fetched successfully", data=data)
+
+#     except Exception as e:
+#         traceback.print_exception(e)
+#         db.session.rollback()
+#         return error_response(f"An error occurred: {str(e)}", 500)
+
+# @order_bp.route('/orders/<int:user_id>/user', methods=['GET'])
+# @jwt_required()
+# @limiter.limit("10/second")
+# def my_orders(user_id):
+#     try:
+#         # Check permissions
+#         if not current_user.is_admin and user_id != current_user.id:
+#             return error_response("Permission denied.", 403)
+        
+#         # Get query parameters
+#         page = request.args.get('page', 1, type=int)
+#         page_size = request.args.get('page_size', 5, type=int)
+#         status = request.args.get('status', type=str)
+#         timeframe = request.args.get('timeframe', 'all-time', type=str)
+        
+#         # Base query
+#         query = Order.query.filter_by(user_id=user_id).order_by(desc(Order.created_at))
+        
+#         # Apply status filter if provided
+#         if status and status.lower() != 'all':
+#             query = query.filter(Order.status.ilike(f'%{status}%'))
+        
+#         # Apply timeframe filter
+#         # now = datetime.utcnow()
+#         now = datetime.now(datetime.timezone.utc)
+#         if timeframe == 'last-year':
+#             query = query.filter(Order.created_at >= now - timedelta(days=365))
+#         elif timeframe == 'last-3-months':
+#             query = query.filter(Order.created_at >= now - timedelta(days=90))
+#         elif timeframe == 'last-30-days':
+#             query = query.filter(Order.created_at >= now - timedelta(days=30))
+#         elif timeframe == 'last-week':
+#             query = query.filter(Order.created_at >= now - timedelta(days=7))
+        
+#         # Paginate results
+#         orders_paginated = query.paginate(page=page, per_page=page_size, error_out=False)
+        
+#         # Serialize response
+#         data = PageSerializer(
+#             pagination_obj=orders_paginated, 
+#             resource_name="orders", 
+#             include_order_items=True
+#         ).get_data()
+        
+#         return success_response("Orders fetched successfully", data=data)
+    
+#     except Exception as e:
+#         db.session.rollback()
+#         return error_response(f"An error occurred: {str(e)}", 500)
+
+def query_orders(base_query, status=None, timeframe="all-time", page=1, page_size=5):
+    # Apply status
+    if status:
+        base_query = base_query.filter(Order.status == status)
+
+    # Apply timeframe
+    now = datetime.now(timezone.utc)
+    if timeframe == 'last-year':
+        base_query = base_query.filter(Order.created_at >= now - timedelta(days=365))
+    elif timeframe == 'last-3-months':
+        base_query = base_query.filter(Order.created_at >= now - timedelta(days=90))
+    elif timeframe == 'last-30-days':
+        base_query = base_query.filter(Order.created_at >= now - timedelta(days=30))
+    elif timeframe == 'last-week':
+        base_query = base_query.filter(Order.created_at >= now - timedelta(days=7))
+
+    return base_query.paginate(page=page, per_page=page_size, error_out=False)
+
+@order_bp.route('/orders', methods=['GET'])
+@jwt_required()
+@access_required('dev', 'admin')
+@limiter.exempt
+def all_orders():
+    try:
         page = request.args.get('page', 1, type=int)
         page_size = request.args.get('page_size', 5, type=int)
         status = request.args.get('status')
         timeframe = request.args.get('timeframe', 'all-time')
-        
-        query = Order.query.order_by(desc(Order.created_at))
-        
-        # Apply filters
-        if status:
-            query = query.filter(Order.status == status)
-        
-        # Apply timeframe
-        now = func.now()
-        if timeframe == 'last-year':
-            query = query.filter(Order.created_at >= now - timedelta(days=365))
-        elif timeframe == 'last-3-months':
-            query = query.filter(Order.created_at >= now - timedelta(days=90))
-        elif timeframe == 'last-30-days':
-            query = query.filter(Order.created_at >= now - timedelta(days=30))
-        elif timeframe == 'last-week':
-            query = query.filter(Order.created_at >= now - timedelta(days=7))
-        
-        orders_paginated = query.paginate(page=page, per_page=page_size, error_out=False)
-        
-        data = PageSerializer(
-            pagination_obj=orders_paginated,
-            resource_name="orders",
-            include_order_items=True,
-            include_users=True
-        ).get_data()
-        
+
+        orders_paginated = query_orders(Order.query.order_by(desc(Order.created_at)), status, timeframe, page, page_size)
+
+        data = PageSerializer(orders_paginated, resource_name="orders", include_order_items=True, include_users=True).get_data()
         return success_response("Orders fetched successfully", data=data)
-    
+
     except Exception as e:
         traceback.print_exception(e)
         db.session.rollback()
         return error_response(f"An error occurred: {str(e)}", 500)
 
-@order_bp.route('/orders/<int:user_id>/user', methods=['GET'])
+
+@order_bp.route('/orders/me', methods=['GET'])
 @jwt_required()
-@limiter.limit("10/second")
-def my_orders(user_id):
+@limiter.exempt
+def my_orders():
     try:
-        # Check permissions
-        if not current_user.is_admin and user_id != current_user.id:
-            return error_response("Permission denied.", 403)
-        
-        # Get query parameters
         page = request.args.get('page', 1, type=int)
         page_size = request.args.get('page_size', 5, type=int)
-        status = request.args.get('status', type=str)
-        timeframe = request.args.get('timeframe', 'all-time', type=str)
-        
-        # Base query
-        query = Order.query.filter_by(user_id=user_id).order_by(desc(Order.created_at))
-        
-        # Apply status filter if provided
-        if status and status.lower() != 'all':
-            query = query.filter(Order.status.ilike(f'%{status}%'))
-        
-        # Apply timeframe filter
-        # now = datetime.utcnow()
-        now = datetime.now(datetime.timezone.utc)
-        if timeframe == 'last-year':
-            query = query.filter(Order.created_at >= now - timedelta(days=365))
-        elif timeframe == 'last-3-months':
-            query = query.filter(Order.created_at >= now - timedelta(days=90))
-        elif timeframe == 'last-30-days':
-            query = query.filter(Order.created_at >= now - timedelta(days=30))
-        elif timeframe == 'last-week':
-            query = query.filter(Order.created_at >= now - timedelta(days=7))
-        
-        # Paginate results
-        orders_paginated = query.paginate(page=page, per_page=page_size, error_out=False)
-        
-        # Serialize response
-        data = PageSerializer(
-            pagination_obj=orders_paginated, 
-            resource_name="orders", 
-            include_order_items=True
-        ).get_data()
-        
+        status = request.args.get('status')
+        timeframe = request.args.get('timeframe', 'all-time')
+
+        base_query = Order.query.filter_by(user_id=current_user.id).order_by(desc(Order.created_at))
+        orders_paginated = query_orders(base_query, status, timeframe, page, page_size)
+
+        data = PageSerializer(orders_paginated, resource_name="orders", include_order_items=True).get_data()
         return success_response("Orders fetched successfully", data=data)
-    
+
     except Exception as e:
+        traceback.print_exception(e)
         db.session.rollback()
         return error_response(f"An error occurred: {str(e)}", 500)
+
+
 
 @order_bp.route('/orders/<order_id>', methods=['GET'])
 @jwt_required()

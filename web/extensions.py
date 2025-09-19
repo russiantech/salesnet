@@ -4,6 +4,8 @@ from flask_moment import Moment
 
 # Load environment variables
 from dotenv import load_dotenv
+
+# from web.apis.utils.redis_client import RedisClient
 load_dotenv()
 from os import getenv
 
@@ -29,7 +31,8 @@ cors = CORS()
 
 from redis import Redis
 # Initialize Redis client
-redis = Redis.from_url(getenv('REDIS_URI', 'redis://localhost:6379/0'))
+redis = Redis.from_url(getenv('REDIS_URI', 'redis://localhost:6379/0'), decode_responses=True)
+# self.redis_client = redis.from_url(redis_url, decode_responses=True)
 
 # Initialize Flask-Limiter with IP-based rate limiting
 from flask_limiter import Limiter
@@ -53,10 +56,15 @@ api = Api()
 from flask_caching import Cache
 cache = Cache()
 
+import logging
+# Configure logger
+logger = logging.getLogger(__name__)
+
 def config_app(app, config_name):
     """Configure app settings based on environment."""
     from web.config import app_config
     app.config.from_object(app_config[config_name])
+    
     
 # from flask_socketio import SocketIO
 # socketio = SocketIO()
@@ -98,6 +106,10 @@ def init_ext(app):
     # socketio.init_app(app)
     csrf.init_app(app)
     api.init_app(app)
+
+    # global redis_client
+    # redis_client = RedisClient(app.config['REDIS_URI'])
+    # app.config['SESSION_REDIS'] = redis_client.redis_client
 
 def make_available():
     """Provide application metadata."""

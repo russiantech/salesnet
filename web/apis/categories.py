@@ -9,7 +9,7 @@ from werkzeug.utils import secure_filename
 from web.apis.models.products import Product
 from web.apis.utils.decorators import access_required
 from web.apis.utils.serializers import PageSerializer, error_response, success_response
-from web.extensions import db, limiter
+from web.extensions import db, limiter, cache
 from web.apis.models.categories import Category
 from web.apis.models.file_uploads import CategoryImage
 from web.apis.utils.helpers import validate_file_upload
@@ -347,6 +347,7 @@ def build_category_tree(categories, parent_id=None):
 # 
 @categories_bp.route('/categories', methods=['GET'])
 @limiter.exempt
+@cache.cached(timeout=300)  # Cache for 5 minutes
 def get_categories():
     page = request.args.get('page', 1, type=int)  # Get page number from query params
     per_page = request.args.get('page_size', 100, type=int)  # Get items per page

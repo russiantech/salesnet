@@ -114,7 +114,20 @@ class Config:
     ALLOWED_EXTENSIONS = {'txt', 'pdf', 'png', 'svg', 'jpg', 'jpeg', 'gif', 'webp', 'mp4', 'mov'}  # Use set for O(1) lookups. put here not .env since it's not sensitive info
 
     # Session
-    SESSION_TYPE = 'filesystem'
+    # 
+    # Redis Configuration
+    # REDIS_URL = os.environ.get('REDIS_URL') or 'redis://localhost:6379/0'
+    
+    # Password Recovery Settings
+    PASSWORD_RECOVERY_CODE_EXPIRY = 3600  # 1 hour in seconds
+    PASSWORD_RECOVERY_RATE_LIMIT = "5 per minute"
+    PASSWORD_RECOVERY_TOKEN_EXPIRY = timedelta(hours=1)
+    
+    # Session Configuration
+    SESSION_TYPE = 'redis'
+    SESSION_REDIS = None  # Will be set in app initialization
+    # 
+    # SESSION_TYPE = 'filesystem'
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SECURE = True  # Ensure HTTPS
     
@@ -180,7 +193,7 @@ class Config:
     FRONTEND_URL = getenv('FRONTEND_URL') or 'http://localhost:5173/'
     BACKEND_URL = getenv('BACKEND_URL') or 'http://localhost:8080/api'
 
-class DevelopmentConfig(Config):
+class DevelopmentConfig1(Config):
     """Development-specific configuration."""
     FLASK_ENV = 'development'
     FLASK_DEBUG = True
@@ -188,14 +201,23 @@ class DevelopmentConfig(Config):
     JWT_COOKIE_SECURE = False
     HTTPS_ONLY = False
     DEBUG = True
-    TESTING = False
+    TESTING = True
     MAIL_DEBUG = True
-    MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER', 'Salenet Support <hi@salesnet.ng>')
-    MAIL_TRAP_TOKEN = getenv('mailtrap_token')
-    MAIL_SERVER = getenv('mailtrap_server')
-    MAIL_PORT = getenv('mailtrap_port')
-    MAIL_USERNAME = getenv('mailtrap_username')
-    MAIL_PASSWORD = getenv('mailtrap_password')
+    
+    # MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER', 'Salenet Support <hi@salesnet.ng>')
+    # MAIL_TRAP_TOKEN = getenv('mailtrap_token')
+    # MAIL_SERVER = getenv('mailtrap_server')
+    # MAIL_PORT = getenv('mailtrap_port')
+    # MAIL_USERNAME = getenv('mailtrap_username')
+    # MAIL_PASSWORD = getenv('mailtrap_password')
+    
+    # Email Configuration
+    MAIL_SERVER = getenv('MAIL_SERVER') or 'smtp.gmail.com'
+    MAIL_PORT = int(getenv('MAIL_PORT') or 587)
+    MAIL_USE_TLS = getenv('MAIL_USE_TLS', 'true').lower() in ['true', 'on', '1']
+    MAIL_USERNAME = getenv('MAIL_USERNAME', 'Salenet Support <hi@salesnet.ng>')
+    MAIL_PASSWORD = getenv('MAIL_PASSWORD')
+    MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER') or MAIL_USERNAME
     
     PAYSTACK_SECRET_KEY = getenv('PAYSTACK_TEST_SK')
     PAYSTACK_PUBLIC_KEY = getenv('PAYSTACK_TEST_PK')
@@ -204,6 +226,38 @@ class DevelopmentConfig(Config):
     FLUTTERWAVE_PUBLIC_KEY = getenv('FLUTTERWAVE_TEST_PK')
     
     REDIS_URI = getenv('REDIS_URI_DEV') # redis
+
+class DevelopmentConfig(Config):
+    FLASK_ENV = 'development'
+    DEBUG = True
+    TESTING = False   # must be False to really send mails
+    MAIL_DEBUG = True
+    
+    # MAIL_SERVER = 'smtp.googlemail.com'
+    # MAIL_PORT = 587
+    # MAIL_USE_TLS = True
+    # MAIL_USE_SSL = False
+    # MAIL_USERNAME = 'salesnet8@gmail.com'
+    # MAIL_PASSWORD = "iusc pifk cftx aylx"
+    # MAIL_DEFAULT_SENDER = 'Salesnet Support <salesnet8@gmail.com>'
+    # 
+    # 2
+    # MAIL_SERVER="smtp.googlemail.com"
+    # MAIL_PORT=587
+    # MAIL_USE_TLS=True
+    # MAIL_USE_SSL=False
+    # MAIL_USERNAME="jameschristo962@gmail.com"
+    # MAIL_PASSWORD="aawo yrdi licw btpo"
+
+    # 3
+    MAIL_SERVER = "smtp.gmail.com"
+    MAIL_PORT = 465
+    MAIL_USE_SSL = True
+    MAIL_USE_TLS = False
+    MAIL_USERNAME = "salesnet8@gmail.com"
+    MAIL_PASSWORD = "iusc pifk cftx aylx"
+    MAIL_DEFAULT_SENDER = ("Salesnet", "salesnet8@gmail.com")
+    MAIL_DEBUG = False
 
 class TestingConfig(Config):
     """Testing-specific configuration."""
