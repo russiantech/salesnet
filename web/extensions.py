@@ -81,7 +81,8 @@ def init_ext(app):
     # v2
     cors.init_app(app, resources={
     r"/api/*": {
-        "origins": ["http://localhost:5173", '*'],
+        # "origins": ["http://localhost:5173", '*'],
+        "origins": ["http://localhost:5173", 'https://www.salesnet.ng'],
         "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         "supports_credentials":True,
         "allow_headers": [ # Allow CORS with custom headers
