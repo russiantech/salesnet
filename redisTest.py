@@ -41,7 +41,7 @@ try:
 
     result = r.get('foo')
     print(result)
-    print('from', redis_url)
+    # print('from', redis_url)
     print(r)
 except redis.ConnectionError as e:
     print(f"Failed to connect to Redis: {e}")
