@@ -37,7 +37,7 @@ class Config:
     IMAGES_LOCATION = path.join(path.abspath(path.dirname(__file__)), 'static', 'images')
     
     # Database & Storages
-    # REDIS_URL = "redis://localhost:6379/0"
+    # REDIS_URI = "redis://localhost:6379/0"
     CACHE_TYPE='redis'
     REDIS_URI = getenv('REDIS_URI') # redis
     SQLALCHEMY_DATABASE_URI = getenv('SQLALCHEMY_DATABASE_URI')
@@ -116,7 +116,7 @@ class Config:
     # Session
     # 
     # Redis Configuration
-    # REDIS_URL = os.environ.get('REDIS_URL') or 'redis://localhost:6379/0'
+    # REDIS_URI = os.environ.get('REDIS_URI') or 'redis://localhost:6379/0'
     
     # Password Recovery Settings
     PASSWORD_RECOVERY_CODE_EXPIRY = 3600  # 1 hour in seconds
@@ -315,9 +315,11 @@ class ProductionConfig(Config):
     MAIL_DEBUG = 1
 
     SQLALCHEMY_ECHO = False
-    # Add production-specific settings here
     
-    """ prevents Shared Session Cookies, this can help ensure other similar browsers would not have access to same first logged-in user account """
+    """ 
+        prevents Shared Session Cookies, this can help ensure other similar browsers would 
+        not have access to same first logged-in user account 
+    """
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SECURE = True  # If using HTTPS
     """  SESSION_TYPE = 'redis' # 'filesystem', 'mongodb' etc #//only suitable for small projects """

@@ -77,7 +77,7 @@
 
 # # def init_redis(app):
 # #     global redis_service
-# #     redis_service = RedisService(app.config['REDIS_URL'])
+# #     redis_service = RedisService(app.config['REDIS_URI'])
 # #     app.config['SESSION_REDIS'] = redis_service.redis_service
 
 # redis_service.py - Redis Connection Manager

@@ -7,7 +7,7 @@ import redis
 load_dotenv()
 
 # Get Redis URL from environment variable
-# redis_url = getenv("REDIS_URL")
+# redis_url = getenv("REDIS_URI")
 
 # if redis_url is None:
 #     raise ValueError("REDIS_URI is not set in the environment variables.")
