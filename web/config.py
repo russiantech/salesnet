@@ -36,10 +36,12 @@ class Config:
     # IMAGES_LOCATION = getenv('IMAGES_LOCATION')
     IMAGES_LOCATION = path.join(path.abspath(path.dirname(__file__)), 'static', 'images')
     
-    # Database & Storages
-    # REDIS_URI = "redis://localhost:6379/0"
-    CACHE_TYPE='redis'
+    # Database & Storages  
     REDIS_URI = getenv('REDIS_URI') # redis
+    CACHE_TYPE = 'redis'
+    CACHE_REDIS_URL = REDIS_URI
+    CACHE_DEFAULT_TIMEOUT = 300  # 5 minutes
+    
     SQLALCHEMY_DATABASE_URI = getenv('SQLALCHEMY_DATABASE_URI')
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_POOL_SIZE = 50
@@ -48,23 +50,6 @@ class Config:
     SQLALCHEMY_COMMIT_ON_TEARDOWN = False
     SQLALCHEMY_ENGINE_OPTIONS = {
     
-    # 'pool_pre_ping': True,
-    # 'pool_recycle': 120,              # Recycle every 2 minutes (more aggressive)
-    # 'pool_timeout': 10,               # Shorter timeout
-    # 'max_overflow': 0,                # No overflow connections
-    # 'pool_size': 3,                   # Smaller pool for shared hosting
-    # 'connect_args': {
-    #     'connect_timeout': 5,         # Shorter connection timeout
-    #     'read_timeout': 10,           # Shorter read timeout  
-    #     'write_timeout': 10,          # Shorter write timeout
-    #     'charset': 'utf8mb4',
-    #     'collation': 'utf8mb4_unicode_ci',
-    #     'autocommit': False,          # Turn off autocommit (helps with rollback issues)
-    #     'sql_mode': 'TRADITIONAL',
-    #     'init_command': "SET SESSION wait_timeout=120, interactive_timeout=120, sql_mode=''",  # Disable strict mode temporarily using `sql_mode=''`
-    # }
-    
-    # 
     'pool_pre_ping': True,
     'pool_recycle': 1800,      # recycle connections (30 mins)
     'pool_timeout': 30,       # wait longer before timeout
@@ -78,25 +63,8 @@ class Config:
         'autocommit': False,
         'init_command': "SET SESSION wait_timeout=60, interactive_timeout=60",
     },
-    
-    # # 
-    # "pool_size": 10,          # increase pool
-    # "max_overflow": 20,       # allow temporary extra connections
-    # "pool_timeout": 30,       # wait longer before timeout
-    # "pool_recycle": 1800      # recycle connections (30 mins)
-    # # 
 
     }
-
-    # Mail configuration
-    # MAIL_SERVER = getenv('MAIL_SERVER', 'localhost')
-    # MAIL_PORT = int(getenv('MAIL_PORT', 25))
-    # MAIL_USE_TLS = getenv('MAIL_USE_TLS') is not None
-    # MAIL_USERNAME = getenv('MAIL_USERNAME')
-    # MAIL_PASSWORD = getenv('MAIL_PASSWORD')
-    # MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER', 'Salenet Support <hi@salesnet.ng>')
-    
-    # MAIL_DEBUG = 1
 
     # Miscellaneous
     LOG_TO_STDOUT = getenv('LOG_TO_STDOUT')
@@ -113,11 +81,6 @@ class Config:
     # ALLOWED_EXTENSIONS = getenv('ALLOWED_EXTENSIONS', 'jpg, jpeg, png, gif, mov, mp4').split(',')
     ALLOWED_EXTENSIONS = {'txt', 'pdf', 'png', 'svg', 'jpg', 'jpeg', 'gif', 'webp', 'mp4', 'mov'}  # Use set for O(1) lookups. put here not .env since it's not sensitive info
 
-    # Session
-    # 
-    # Redis Configuration
-    # REDIS_URI = os.environ.get('REDIS_URI') or 'redis://localhost:6379/0'
-    
     # Password Recovery Settings
     PASSWORD_RECOVERY_CODE_EXPIRY = 3600  # 1 hour in seconds
     PASSWORD_RECOVERY_RATE_LIMIT = "5 per minute"
@@ -125,7 +88,7 @@ class Config:
     
     # Session Configuration
     SESSION_TYPE = 'redis'
-    SESSION_REDIS = None  # Will be set in app initialization
+    # SESSION_REDIS = None  # Will be set in app initialization
     # 
     # SESSION_TYPE = 'filesystem'
     SESSION_COOKIE_HTTPONLY = True
@@ -134,7 +97,6 @@ class Config:
     PAYSTACK_SECRET_KEY = getenv('PAYSTACK_TEST_SK')
     PAYSTACK_PUBLIC_KEY = getenv('PAYSTACK_TEST_PK')
     
-    # 
     # Email Configuration
     MAIL_SERVER = getenv('MAIL_SERVER') or 'smtp.gmail.com'
     MAIL_PORT = int(getenv('MAIL_PORT') or 587)
@@ -142,6 +104,7 @@ class Config:
     MAIL_USERNAME = getenv('MAIL_USERNAME', 'Salenet Support <hi@salesnet.ng>')
     MAIL_PASSWORD = getenv('MAIL_PASSWORD')
     MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER') or MAIL_USERNAME
+    MAIL_DEBUG = 1
     
     # Security Configuration
     HTTPS_ONLY = getenv('HTTPS_ONLY', 'false').lower() in ['true', 'on', '1']
@@ -203,14 +166,7 @@ class DevelopmentConfig1(Config):
     DEBUG = True
     TESTING = True
     MAIL_DEBUG = True
-    
-    # MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER', 'Salenet Support <hi@salesnet.ng>')
-    # MAIL_TRAP_TOKEN = getenv('mailtrap_token')
-    # MAIL_SERVER = getenv('mailtrap_server')
-    # MAIL_PORT = getenv('mailtrap_port')
-    # MAIL_USERNAME = getenv('mailtrap_username')
-    # MAIL_PASSWORD = getenv('mailtrap_password')
-    
+
     # Email Configuration
     MAIL_SERVER = getenv('MAIL_SERVER') or 'smtp.gmail.com'
     MAIL_PORT = int(getenv('MAIL_PORT') or 587)
@@ -232,24 +188,6 @@ class DevelopmentConfig(Config):
     DEBUG = True
     TESTING = False   # must be False to really send mails
     MAIL_DEBUG = True
-    
-    # MAIL_SERVER = 'smtp.googlemail.com'
-    # MAIL_PORT = 587
-    # MAIL_USE_TLS = True
-    # MAIL_USE_SSL = False
-    # MAIL_USERNAME = 'salesnet8@gmail.com'
-    # MAIL_PASSWORD = "iusc pifk cftx aylx"
-    # MAIL_DEFAULT_SENDER = 'Salesnet Support <salesnet8@gmail.com>'
-    # 
-    # 2
-    # MAIL_SERVER="smtp.googlemail.com"
-    # MAIL_PORT=587
-    # MAIL_USE_TLS=True
-    # MAIL_USE_SSL=False
-    # MAIL_USERNAME="jameschristo962@gmail.com"
-    # MAIL_PASSWORD="aawo yrdi licw btpo"
-
-    # 3
     MAIL_SERVER = "smtp.gmail.com"
     MAIL_PORT = 465
     MAIL_USE_SSL = True
@@ -283,25 +221,8 @@ class ProductionConfig(Config):
     TESTING = False
     DEBUG = True
     FLASK_ENV = 'production'
+    SQLALCHEMY_ECHO = False
     
-    # # Mail configuration
-    # MAIL_DEBUG = False
-    # MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER', 'Salenet Support <hi@salesnet.ng>')
-    # MAIL_SERVER = getenv('MAIL_SERVER', 'smtp.gmail.com')
-    # MAIL_PORT = int(getenv('MAIL_PORT', 587))
-    # MAIL_USE_TLS = getenv('MAIL_USE_TLS') is not None
-    # MAIL_USERNAME = getenv('MAIL_USERNAME')
-    # MAIL_PASSWORD = getenv('MAIL_PASSWORD')
-    
-    # MAIL_DEBUG = False
-    # MAIL_DEFAULT_SENDER = "salesnet8@gmail.com"
-    # MAIL_SERVER = "smtp.googlemail.com"
-    # MAIL_PORT = 587
-    # MAIL_USE_TLS = True
-    # MAIL_USERNAME = "salesnet8@gmail.com"
-    # # MAIL_PASSWORD = "False.Google.Com500"
-    # MAIL_PASSWORD = "iusc pifk cftx aylx"
-    #
     JWT_COOKIE_SECURE = True
     HTTPS_ONLY = True
     
@@ -313,8 +234,6 @@ class ProductionConfig(Config):
     MAIL_PASSWORD = getenv('MAIL_PASSWORD')
     MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER', 'Sales Support <hi@salesnet.ng>')
     MAIL_DEBUG = 1
-
-    SQLALCHEMY_ECHO = False
     
     """ 
         prevents Shared Session Cookies, this can help ensure other similar browsers would 
