@@ -1,7 +1,7 @@
 
 # import web.apis.user
-# import sys
-# sys.stdout.write('[+] Registering routes for user\n')
+import sys
+sys.stdout.write('[+] Registering routes for user\n')
 
 from flask import Blueprint
 
@@ -19,6 +19,7 @@ from . import addresses
 from . import baskets
 from . import orders
 from . import stores
+from . import sales
 # from . import comments
 from . import reviews
 from . import favorites
