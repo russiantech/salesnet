@@ -44,7 +44,6 @@ def get_order_success_data(order_id: int):
     except Exception as e:
         return error_response(f'Failed to get order data: {str(e)}', status_code=500)
 
-
 # v2
 @order_bp.route('/orders', methods=['POST'])
 @jwt_required(optional=True)

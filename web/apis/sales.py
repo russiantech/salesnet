@@ -390,8 +390,16 @@ def sale_details(sale_id):
             'items': [item.get_summary() for item in user_order_items],
             'addresses': order.addresses.get_summary() if order.addresses else None,
             'payment': {
-                'method': getattr(order, 'payment_method', 'Not specified'),
-                'status': getattr(order, 'payment_status', 'unknown'),
+                'method': (
+                    f"{order.payments[0].channel}({order.payments[0].gateway})"
+                    if hasattr(order, 'payments') and order.payments and hasattr(order.payments[0], 'channel') and hasattr(order.payments[0], 'gateway')
+                    else "Not specified"
+                ),
+                'status': (
+                    order.payments[0].status
+                    if hasattr(order, 'payments') and order.payments and hasattr(order.payments[0], 'status')
+                    else 'unknown'
+                ),
                 'tender_details': tender_details
             },
             'notes': order.notes,
