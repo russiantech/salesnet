@@ -1,7 +1,7 @@
 
 # import web.apis.user
 import sys
-sys.stdout.write('[+] Registering routes for user\n')
+sys.stdout.write('[+] Registering routes for user ad others - coming from apis/__init__\n')
 
 from flask import Blueprint
 
