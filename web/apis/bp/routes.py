@@ -1,5 +1,5 @@
 from flask import Blueprint, current_app as app, jsonify
-from web.apis.utils.email import send_email
+from web.apis.utils.users.email import send_email
 
 test_bp = Blueprint("test", __name__)
 

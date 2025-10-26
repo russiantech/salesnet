@@ -25,8 +25,9 @@ from . import reviews
 from . import favorites
 from . import compares
                        
-from . import plans                   
-# from . import pays_02                  
+from . import plans   
+                
+from . import dashboards                  
 
 from web.apis.payments import verify
 
@@ -71,6 +72,7 @@ __all__ = [
     "products_categories",
     
     "Transaction",
+    "dashboards",
     "verify"
     
 ]

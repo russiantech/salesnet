@@ -44,7 +44,18 @@ class User(db.Model):
     name = db.Column(db.String(300))
     username = db.Column(db.String(64), index=True, unique=True, nullable=False)
     email = db.Column(db.String(120), index=True, unique=True, nullable=False)
+    phone = db.Column(db.String(120), index=True, unique=True, nullable=False)
+    password = db.Column(db.String(512), nullable=False)
+    about_me = db.Column(db.Text, nullable=True)
+    dob = db.Column(db.Date, nullable=True)
+
+    # Verification
     isvalid_email = db.Column(db.Boolean(), index=True, nullable=False, default=False)
+    isvalid_phone = db.Column(db.Boolean, default=False, nullable=False)
+    email_verified_at = db.Column(db.DateTime, nullable=True)
+    phone_verified_at = db.Column(db.DateTime, nullable=True)
+    
+    # Contact Details
     phone = db.Column(db.String(120), index=True, unique=True)
     password = db.Column(db.String(512), nullable=False)
     about_me = db.Column(db.Text, nullable=True)
@@ -60,8 +71,8 @@ class User(db.Model):
     
     # Location
     address = db.Column(JSON)  # Using JSON for better performance
-    latitude = db.Column(db.Float)  # Added for geolocation
-    longitude = db.Column(db.Float)  # Added for geolocation
+    latitude = db.Column(db.Float)  # Added for geolocation - should update always for riders
+    longitude = db.Column(db.Float)  # Added for geolocation - should update always for riders
     
     # Business Information
     business_hours = db.Column(JSON, default=[  # Added missing attribute 
@@ -73,6 +84,8 @@ class User(db.Model):
         {"day": "Saturday", "opening": "", "closing": "", "closed": True},
         {"day": "Sunday", "opening": "", "closing": "", "closed": True}
     ])
+    page_name = db.Column(db.String(200), nullable=True)
+    page_verified = db.Column(db.Boolean, default=False)
     
     oauth_providers = db.Column(db.String(300)) # google, github, email etc.
     provider_id = db.Column(db.String(50), nullable=True)
@@ -81,6 +94,18 @@ class User(db.Model):
     is_guest = db.Column(db.Boolean, default=False)
     online_status = db.Column(db.Boolean, default=False)
     is_active = db.Column(db.Boolean(), nullable=False, default=True)
+    
+    
+    # Rider-specific fields
+    vehicle_type = db.Column(db.String(50), nullable=True)  # bike, car, van
+    license_number = db.Column(db.String(100), nullable=True)
+    is_available = db.Column(db.Boolean, default=False)  # For riders
+    # current_location_lat = db.Column(db.Float, nullable=True)
+    # current_location_lng = db.Column(db.Float, nullable=True)
+    rating = db.Column(db.Float, default=0.0)
+    total_deliveries = db.Column(db.Integer, default=0)
+    
+
     is_deleted = db.Column(db.Boolean(), nullable=False, default=False)
     created_at = db.Column(db.DateTime, nullable=False, default=func.now())
     updated_at = db.Column(db.DateTime, nullable=False, default=func.now(), onupdate=func.now())

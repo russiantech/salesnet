@@ -104,8 +104,21 @@ class Config:
     MAIL_USERNAME = getenv('MAIL_USERNAME', 'Salenet Support <hi@salesnet.ng>')
     MAIL_PASSWORD = getenv('MAIL_PASSWORD')
     MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER') or MAIL_USERNAME
-    MAIL_DEBUG = 1
-    
+    MAIL_DEBUG = True if getenv('MAIL_DEBUG') is None else int(getenv('MAIL_DEBUG'))
+
+    # SMS Configuration (Brevo)
+    BREVO_API_KEY=getenv('BREVO_API_KEY')
+    BREVO_SMS_API_URL=getenv('BREVO_SMS_API_URL')
+    BREVO_SMS_SENDER="Salesnet"
+    DEFAULT_COUNTRY_CODE = getenv('DEFAULT_COUNTRY_CODE', '+234')  # For Nigeria
+
+    # SMS Configuration (Termii)
+    TERMII_API_KEY = getenv('TERMII_API_KEY', 'your-api-key-here')
+    TERMII_API_URL = getenv('TERMII_API_URL', 'https://api.ng.termii.com/api/sms/send')
+    TERMII_SENDER_ID = getenv('TERMII_SENDER_ID', 'Salesnet')
+    TERMII_CHANNEL = getenv('TERMII_CHANNEL', 'generic')
+
+
     # Security Configuration
     HTTPS_ONLY = getenv('HTTPS_ONLY', 'false').lower() in ['true', 'on', '1']
     SESSION_COOKIE_SECURE = HTTPS_ONLY
@@ -155,6 +168,25 @@ class Config:
     # Application URLs
     FRONTEND_URL = getenv('FRONTEND_URL') or 'http://localhost:5173/'
     BACKEND_URL = getenv('BACKEND_URL') or 'http://localhost:8080/api'
+    
+    # 
+    # Verification settings
+    SIGNUP_VERIFICATION_EXPIRY = 600  # 10 minutes in seconds
+    PASSWORD_RECOVERY_CODE_EXPIRY = 600
+    
+    # SMS Provider (Twilio)
+    TWILIO_ACCOUNT_SID = getenv('TWILIO_ACCOUNT_SID')
+    TWILIO_AUTH_TOKEN = getenv('TWILIO_AUTH_TOKEN')
+    TWILIO_PHONE_NUMBER = getenv('TWILIO_PHONE_NUMBER')
+
+    # Allowed domains for callback URLs
+    ALLOWED_CALLBACK_DOMAINS = [
+        'localhost',
+        '127.0.0.1',
+        'salesnet.ng',
+        'api.salesnet.ng',
+        'www.salesnet.ng'
+    ]
 
 class DevelopmentConfig1(Config):
     """Development-specific configuration."""
@@ -165,12 +197,13 @@ class DevelopmentConfig1(Config):
     HTTPS_ONLY = False
     DEBUG = True
     TESTING = True
-    MAIL_DEBUG = True
 
     # Email Configuration
+    MAIL_DEBUG = int(getenv('MAIL_DEBUG', 1))
     MAIL_SERVER = getenv('MAIL_SERVER') or 'smtp.gmail.com'
-    MAIL_PORT = int(getenv('MAIL_PORT') or 587)
-    MAIL_USE_TLS = getenv('MAIL_USE_TLS', 'true').lower() in ['true', 'on', '1']
+    MAIL_PORT = int(getenv('MAIL_PORT') or 465)
+    MAIL_USE_TLS = getenv('MAIL_USE_TLS', False)
+    MAIL_USE_SSL = getenv('MAIL_USE_SSL', True)
     MAIL_USERNAME = getenv('MAIL_USERNAME', 'Salenet Support <hi@salesnet.ng>')
     MAIL_PASSWORD = getenv('MAIL_PASSWORD')
     MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER') or MAIL_USERNAME
@@ -187,7 +220,7 @@ class DevelopmentConfig(Config):
     FLASK_ENV = 'development'
     DEBUG = True
     TESTING = False   # must be False to really send mails
-    MAIL_DEBUG = True
+    MAIL_DEBUG = False # disable debug for mail in development to actually send mails
     MAIL_SERVER = "smtp.gmail.com"
     MAIL_PORT = 465
     MAIL_USE_SSL = True
@@ -195,7 +228,6 @@ class DevelopmentConfig(Config):
     MAIL_USERNAME = "salesnet8@gmail.com"
     MAIL_PASSWORD = "iusc pifk cftx aylx"
     MAIL_DEFAULT_SENDER = ("Salesnet", "salesnet8@gmail.com")
-    MAIL_DEBUG = False
 
 class TestingConfig(Config):
     """Testing-specific configuration."""
@@ -218,22 +250,24 @@ class TestingConfig(Config):
     FLUTTERWAVE_PUBLIC_KEY = getenv('FLUTTERWAVE_TEST_PK')
 
 class ProductionConfig(Config):
-    TESTING = False
-    DEBUG = True
-    FLASK_ENV = 'production'
-    SQLALCHEMY_ECHO = False
     
+    FLASK_ENV = Config.FLASK_ENV or 'production'
+    TESTING = False
+    DEBUG = False
+    SQLALCHEMY_ECHO = False
     JWT_COOKIE_SECURE = True
     HTTPS_ONLY = True
     
-    MAIL_SERVER = getenv('MAIL_SERVER', 'localhost')
-    MAIL_PORT = int(getenv('MAIL_PORT', 25))
-    MAIL_USE_TLS = getenv('MAIL_USE_TLS', 'false').lower() in ('true', '1', 't')
-    MAIL_USE_SSL = getenv('MAIL_USE_SSL', 'false').lower() in ('true', '1', 't')
-    MAIL_USERNAME = getenv('MAIL_USERNAME')
-    MAIL_PASSWORD = getenv('MAIL_PASSWORD')
-    MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER', 'Sales Support <hi@salesnet.ng>')
-    MAIL_DEBUG = 1
+    # Comment to use default from Config while setting MAIL_DEBUG to 1 for production testing
+    
+    # MAIL_SERVER = getenv('MAIL_SERVER', 'localhost')
+    # MAIL_PORT = int(getenv('MAIL_PORT', 25))
+    # MAIL_USE_TLS = getenv('MAIL_USE_TLS', 'false').lower() in ('true', '1', 't')
+    # MAIL_USE_SSL = getenv('MAIL_USE_SSL', 'false').lower() in ('true', '1', 't')
+    # MAIL_USERNAME = getenv('MAIL_USERNAME')
+    # MAIL_PASSWORD = getenv('MAIL_PASSWORD')
+    # MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER', 'Sales Support <hi@salesnet.ng>')
+    # MAIL_DEBUG = 1
     
     """ 
         prevents Shared Session Cookies, this can help ensure other similar browsers would 

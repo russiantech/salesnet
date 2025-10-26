@@ -222,7 +222,7 @@ class Product(db.Model):
         """Fetch a product by ID or slug"""
         if not identifier:
             raise ValueError("Identifier cannot be empty. Must be product Id or slug")
-        
+        print(identifier)
         return db.session.query(Product).filter(
             or_(Product.id == identifier, Product.slug == identifier)
         ).first()

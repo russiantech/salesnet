@@ -1,13 +1,13 @@
 
 from datetime import datetime, timedelta, timezone
 import re, json, secrets, requests, sqlalchemy as sa, traceback
-import string
 # from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from requests.exceptions import ConnectionError, Timeout, RequestException
 from urllib.parse import urlencode
 # from flask_jwt_extended import jwt_optional, get_jwt_claims // deprecated
 from flask_jwt_extended import get_jwt, jwt_required, get_jwt_identity, current_user  # Instead of get_jwt_claims
 from jsonschema import validate, ValidationError
+from sqlalchemy import desc, func
 from flask import (
     current_app, make_response, redirect, session, render_template, 
     url_for, request
@@ -18,7 +18,14 @@ from web.apis.models.pages import Page
 from web.apis.utils.get_or_create import get_or_create
 from web.apis.utils.decorators import access_required
 from web.apis.utils.uploader import uploader
-from web.apis.utils.users import handle_reset_password, handle_verify_email
+from web.apis.utils.users.email import handle_verify_email
+
+from web.apis.utils.users.helpers import (
+    _construct_default_callback_url, _is_valid_callback_url, generate_secure_code, 
+    handle_reset_password
+)
+# from web.apis.utils.users.sms_service import send_password_reset_sms, send_verification_sms # brevo
+from web.apis.utils.users.termii_msg_service import send_password_reset_sms, send_verification_sms # termii
 from web.extensions import db, csrf, fake, limiter
 from web.apis.utils.helpers import user_ip
 from web.apis.models.roles import Role
@@ -33,17 +40,20 @@ from web.apis.schemas.user import (
     validate_phone_format, validate_username_format
 )
 
-
 from flask_jwt_extended import get_jwt_identity, jwt_required
 from flask import make_response
 from flask_limiter.util import get_remote_address
 
-from web.apis.utils import email as emailer
+from web.apis.utils.users import email as emailer
 from web.apis.utils.redis_service import redis_service
 
 from web.apis.utils.oauth_providers import get_oauth2providers
 from web.extensions import redis as redis_clients, logger
 from web.apis import api_bp as user_bp
+
+from flask_expects_json import expects_json
+from jsonschema import ValidationError
+import traceback
 
 
 # Requests form route
@@ -115,74 +125,6 @@ def send_message():
 
 # Updated route handlers with proper validation order and additional checks
 
-# @user_bp.route("/users/signup", methods=['POST'])
-# @csrf.exempt
-# @limiter.exempt
-# @jwt_required(optional=True)
-# @enhanced_validation(signup_schema)  # Use the enhanced validation decorator
-# def signup():
-#     try:
-#         user_identity = get_jwt_identity()
-#         if user_identity:
-#             return error_response("You're already signed in currently. Logout first to create new accounts.")
-        
-#         if request.content_type != 'application/json':
-#             return error_response("Content-Type must be application/json")
-        
-#         # Get the validated data from the decorator
-#         data = getattr(request, 'validated_json', request.get_json())
-        
-#         if not data:
-#             return error_response("Invalid JSON data.")
-
-#         # Additional business logic validation
-#         # Check for existing user details with more specific error messages
-#         existing_username = db.session.scalar(sa.select(User).where(User.username == data['username']))
-#         if existing_username:
-#             return error_response("This username is already taken. Please choose a different one.")
-
-#         existing_email = db.session.scalar(sa.select(User).where(User.email == data['email']))
-#         if existing_email:
-#             return error_response("An account with this email address already exists.")
-
-#         existing_phone = db.session.scalar(sa.select(User).where(User.phone == data['phone']))
-#         if existing_phone:
-#             return error_response("This phone number is already registered.")
-
-#         role = get_or_create(db.session, Role, {'name': "user"}, name="user")[0]
-
-#         try:
-#             user = User(
-#                 username=data['username'],
-#                 email=data['email'],
-#                 phone=data['phone'],
-#                 name=data.get('name', ''),  # Optional field
-#                 ip=user_ip()
-#             )
-#             user.roles.append(role)
-#             user.set_password(data['password'])
-#             db.session.add(user)
-#             db.session.flush()  # Flush to check for integrity errors
-#             db.session.commit()
-
-#             emailer.verify_email(user)
-
-#             response_data = user.get_summary()
-#             response_data.update({"redirect": './auth/signin'})
-
-#             return success_response("Sign up successful.", data=response_data)
-
-#         except exc.IntegrityError as e:
-#             db.session.rollback()
-#             print(f"IntegrityError: {str(e)}")
-#             return error_response("This username, email, or phone number is already taken.")
-    
-#     except Exception as e:
-#         db.session.rollback()
-#         error_message = traceback.format_exc()
-#         print(error_message)
-#         return error_response(str(e))
-
 # Enhanced signup with social account merging
 @user_bp.route("/users/signup", methods=['POST'])
 @csrf.exempt
@@ -238,6 +180,15 @@ def signup():
             # Send welcome email & # Send verification email
             try:
                 emailer.verify_email(user)
+
+                if user.phone:
+                    try:
+                        # generate a short verification code and send via the imported function
+                        sms_code = generate_secure_code(5)
+                        send_verification_sms(user.phone, sms_code)
+                    except Exception as sms_err:
+                        print(f"Failed to send verification SMS: {sms_err}")
+
                 emailer.welcome_email(user)
                 
             except Exception as e:
@@ -414,7 +365,6 @@ def oauth2_authorize(provider):
         traceback.print_exc()
         return error_response(f"Authentication initialization failed: {str(e)}", status_code=500)
 
-
 # @user_bp.route('/users/callback/<provider>', methods=['GET', 'POST'])
 # @jwt_required(optional=True)
 # @limiter.exempt
@@ -447,12 +397,19 @@ def oauth2_authorize(provider):
 #                     }
 #                     return redirect(f"{client_callback_url}?{urlencode(error_data)}")
 #             except Exception:
-#                 pass  # Fall back to API response
-            
-
-#         # Fallback to API response if no client callback URL
+#                 pass  # Fall back to referrer or default
+        
+#         # Fallback to referrer if available
+#         if request.referrer:
+#             error_data = {
+#                 "success": False,
+#                 "error": error_message,
+#                 "status_code": status_code
+#             }
+#             return redirect(f"{request.referrer}?{urlencode(error_data)}")
+        
+#         # Final fallback to API response
 #         return error_response(error_message, status_code=status_code)
-#         # return redirect(f"{request.referrer}?{urlencode(error_data)}")
 
 #     try:
 #         # Check if user is already authenticated
@@ -472,15 +429,28 @@ def oauth2_authorize(provider):
 #                         redis_clients.delete(f'callback_url:{oauth2_state}')
                         
 #                         # Redirect to client with success
+#                         user_data = current_user.get_summary() if current_user else {}
 #                         success_data = {
 #                             "success": True,
 #                             "message": "Already authenticated",
-#                             "redirect": "/users/personal"
+#                             "redirect": "/users/personal",
+#                             "user": json.dumps(user_data)
 #                         }
 #                         return redirect(f"{client_callback_url}?{urlencode(success_data)}")
 #                 except Exception:
 #                     pass
             
+#             # Fallback to referrer if available
+#             if request.referrer:
+#                 user_data = current_user.get_summary() if current_user else {}
+#                 success_data = {
+#                     "success": True,
+#                     "message": "Already authenticated",
+#                     "redirect": "/users/personal",
+#                     "user": json.dumps(user_data)
+#                 }
+#                 return redirect(f"{request.referrer}?{urlencode(success_data)}")
+                
 #             return success_response("Already authenticated", data={"redirect": "/users/personal"})
 
 #         provider_data = get_oauth2providers(current_app).get(provider.lower())
@@ -500,7 +470,7 @@ def oauth2_authorize(provider):
         
 #         stored_state_data = redis_clients.get(f'oauth2_state:{oauth2_state}')
 #         if not stored_state_data:
-#             return handle_error_redirect(f"Invalid or expired state parameter: {oauth2_state, redis_clients.get(f'callback_url:{oauth2_state}')}", 401)
+#             return handle_error_redirect("Invalid or expired state parameter", 401)
 
 #         # Get authorization code
 #         auth_code = request.args.get('code') or request.form.get('code')
@@ -600,7 +570,7 @@ def oauth2_authorize(provider):
             
 #             # Send welcome email
 #             try:
-#                 emailer.send_welcome_email(user)
+#                 emailer.welcome_email(user)
 #             except Exception as e:
 #                 print(f"Failed to send welcome email: {e}")
         
@@ -625,11 +595,12 @@ def oauth2_authorize(provider):
 #         refresh_token_jwt = user.make_token(token_type='refresh')
 
 #         # Prepare response data
+#         user_summary = user.get_summary()
 #         response_data = {
 #             "success": True,
 #             "access_token": access_token_jwt,
 #             "refresh_token": refresh_token_jwt,
-#             "user": json.dumps(user.get_summary()),  # Proper JSON encoding
+#             "user": json.dumps(user_summary),
 #             "provider": provider,
 #             "redirect": "/users/personal"
 #         }
@@ -647,7 +618,11 @@ def oauth2_authorize(provider):
 #             # Redirect to client with tokens
 #             return redirect(f"{client_callback_url}?{urlencode(response_data)}")
 
-#         # If no client callback, create response with cookies
+#         # If no client callback, fallback to referrer
+#         if request.referrer:
+#             return redirect(f"{request.referrer}?{urlencode(response_data)}")
+            
+#         # Final fallback: create response with cookies
 #         response = make_response(success_response(f"{provider} authentication successful", data=response_data))
         
 #         # Set secure cookies
@@ -670,8 +645,7 @@ def oauth2_authorize(provider):
 #         return handle_error_redirect(f"Network error during authentication: {str(e)}", 503)
 #     except Exception as e:
 #         traceback.print_exc()
-#         return handle_error_redirect(f"Authentication failed: {str(e)}", 500)  
-
+#         return handle_error_redirect(f"Authentication failed: {str(e)}", 500)
 
 @user_bp.route('/users/callback/<provider>', methods=['GET', 'POST'])
 @jwt_required(optional=True)
@@ -840,6 +814,20 @@ def oauth2_callback(provider):
         name = provider_data['userinfo']['name'](user_info)
         picture = provider_data['userinfo']['picture'](user_info)
         provider_id = provider_data['userinfo']['id'](user_info)
+        
+        # Extract phone number if available (check multiple possible keys)
+        phone = None
+        phone_keys = ['phone', 'phone_number', 'phoneNumber', 'mobile', 'mobile_number', 'mobileNumber']
+        
+        for phone_key in phone_keys:
+            if phone_key in provider_data['userinfo'] and callable(provider_data['userinfo'][phone_key]):
+                try:
+                    phone = provider_data['userinfo'][phone_key](user_info)
+                    if phone:  # Break if we found a valid phone number
+                        break
+                except Exception as e:
+                    print(f"Failed to extract phone number from '{phone_key}': {e}")
+                    continue
 
         if not email:
             return handle_error_redirect("Email not provided by OAuth provider", 400)
@@ -865,6 +853,7 @@ def oauth2_callback(provider):
                 username=username,
                 name=name or '',
                 avatar=picture or '',
+                phone=phone or '',  # Add phone number support
                 oauth_providers=provider.lower(),
                 ip=user_ip(),
                 isvalid_email=True,  # OAuth users are considered verified
@@ -894,6 +883,10 @@ def oauth2_callback(provider):
                 user.name = name
             if not user.avatar and picture:
                 user.avatar = picture
+            if not user.phone and phone:
+                user.phone = phone
+            if not user.provider_id and provider_id:
+                user.provider_id = provider_id
                 
             user.last_seen = datetime.utcnow()
             db.session.commit()
@@ -954,489 +947,6 @@ def oauth2_callback(provider):
     except Exception as e:
         traceback.print_exc()
         return handle_error_redirect(f"Authentication failed: {str(e)}", 500)
-    
-
-# @user_bp.route('/users/callback/<provider>', methods=['GET', 'POST'])
-# @jwt_required(optional=True)
-# @limiter.exempt
-# def oauth2_callback(provider):
-#     """
-#     Handle OAuth callback from providers
-#     """
-#     # Helper function to handle redirects with error messages
-#     def handle_error_redirect(error_message, status_code=400):
-#         # Try to get client callback URL from state if available
-#         oauth2_state = request.args.get('state') or request.form.get('state')
-#         client_callback_url = None
-        
-#         if oauth2_state:
-#             try:
-#                 client_callback_url = redis_clients.get(f'callback_url:{oauth2_state}')
-#                 if client_callback_url:
-#                     if isinstance(client_callback_url, bytes):
-#                         client_callback_url = client_callback_url.decode('utf-8')
-                    
-#                     # Clean up Redis data
-#                     redis_clients.delete(f'oauth2_state:{oauth2_state}')
-#                     redis_clients.delete(f'callback_url:{oauth2_state}')
-                    
-#                     # Redirect to client with error
-#                     error_data = {
-#                         "success": False,
-#                         "error": error_message,
-#                         "status_code": status_code
-#                     }
-#                     return redirect(f"{client_callback_url}?{urlencode(error_data)}")
-#             except Exception:
-#                 pass  # Fall back to API response
-                
-#         # Fallback to API response if no client callback URL
-#         return error_response(error_message, status_code=status_code)
-
-#     try:
-#         # Check if user is already authenticated
-#         if get_jwt_identity() is not None:
-#             oauth2_state = request.args.get('state') or request.form.get('state')
-#             client_callback_url = None
-            
-#             if oauth2_state:
-#                 try:
-#                     client_callback_url = redis_clients.get(f'callback_url:{oauth2_state}')
-#                     if client_callback_url:
-#                         if isinstance(client_callback_url, bytes):
-#                             client_callback_url = client_callback_url.decode('utf-8')
-                        
-#                         # Clean up Redis data
-#                         redis_clients.delete(f'oauth2_state:{oauth2_state}')
-#                         redis_clients.delete(f'callback_url:{oauth2_state}')
-                        
-#                         # Redirect to client with success
-#                         success_data = {
-#                             "success": True,
-#                             "message": "Already authenticated",
-#                             "redirect": "/users/personal"
-#                         }
-#                         return redirect(f"{client_callback_url}?{urlencode(success_data)}")
-#                 except Exception:
-#                     pass
-            
-#             return success_response("Already authenticated", data={"redirect": "/users/personal"})
-
-#         provider_data = get_oauth2providers(current_app).get(provider.lower())
-        
-#         if provider_data is None:
-#             return handle_error_redirect(f"Provider '{provider}' not found", 404)
-
-#         # Handle authentication errors from provider
-#         if 'error' in request.args or 'error' in request.form:
-#             error_description = request.args.get('error_description') or request.form.get('error_description') or 'Authentication failed'
-#             return handle_error_redirect(f"Authentication error: {error_description}", 400)
-
-#         # Validate state parameter
-#         oauth2_state = request.args.get('state') or request.form.get('state')
-#         if not oauth2_state:
-#             return handle_error_redirect("Missing state parameter", 400)
-        
-#         stored_state_data = redis_clients.get(f'oauth2_state:{oauth2_state}')
-#         if not stored_state_data:
-#             return handle_error_redirect(f"Invalid or expired state parameter: {oauth2_state}", 401)
-
-#         # Get authorization code
-#         auth_code = request.args.get('code') or request.form.get('code')
-#         if not auth_code:
-#             return handle_error_redirect("Missing authorization code", 400)
-
-#         # Exchange code for access token
-#         redirect_uri = url_for('apis.oauth2_callback', provider=provider.lower(), _external=True)
-        
-#         token_data = {
-#             'client_id': provider_data['client_id'],
-#             'client_secret': provider_data['client_secret'],
-#             'code': auth_code,
-#             'grant_type': 'authorization_code',
-#             'redirect_uri': redirect_uri,
-#         }
-
-#         headers = {'Accept': 'application/json'}
-#         if provider.lower() == 'apple':
-#             headers['Content-Type'] = 'application/x-www-form-urlencoded'
-
-#         token_response = requests.post(
-#             provider_data['token_url'],
-#             data=token_data,
-#             headers=headers,
-#             timeout=30
-#         )
-
-#         if token_response.status_code != 200:
-#             return handle_error_redirect(f"Failed to obtain access token: {token_response.text}", 401)
-
-#         token_json = token_response.json()
-#         access_token = token_json.get('access_token')
-#         if not access_token:
-#             return handle_error_redirect("No access token received from provider", 401)
-
-#         # Get user information from provider
-#         user_info = None
-#         if provider_data['userinfo']['url']:
-#             user_response = requests.get(
-#                 provider_data['userinfo']['url'],
-#                 headers={'Authorization': f'Bearer {access_token}'},
-#                 timeout=30
-#             )
-            
-#             if user_response.status_code != 200:
-#                 return handle_error_redirect("Failed to retrieve user information", 401)
-            
-#             user_info = user_response.json()
-#         else:
-#             # For Apple, user info comes in the token response or form data
-#             user_info = token_json.get('id_token_payload', {})
-#             if request.form.get('user'):
-#                 user_data = json.loads(request.form.get('user'))
-#                 user_info.update(user_data)
-
-#         # Extract user data using provider-specific extractors
-#         email = provider_data['userinfo']['email'](user_info)
-#         name = provider_data['userinfo']['name'](user_info)
-#         picture = provider_data['userinfo']['picture'](user_info)
-#         provider_id = provider_data['userinfo']['id'](user_info)
-
-#         if not email:
-#             return handle_error_redirect("Email not provided by OAuth provider", 400)
-
-#         # Find existing user or create new one
-#         user = db.session.scalar(sa.select(User).where(User.email == email))
-        
-#         if user is None:
-#             # Create new user
-#             username = email.split('@')[0]
-#             # Ensure username is unique
-#             counter = 1
-#             original_username = username
-#             while db.session.scalar(sa.select(User).where(User.username == username)):
-#                 username = f"{original_username}{counter}"
-#                 counter += 1
-
-#             # Get default role
-#             role = get_or_create(db.session, Role, {'name': "user"}, name="user")[0]
-            
-#             user = User(
-#                 email=email,
-#                 username=username,
-#                 name=name or '',
-#                 avatar=picture or '',
-#                 oauth_providers=provider.lower(),
-#                 ip=user_ip(),
-#                 isvalid_email=True,  # OAuth users are considered verified
-#                 provider_id=provider_id
-#             )
-#             user.set_password(secrets.token_urlsafe(16))  # Random password
-#             user.roles.append(role)
-            
-#             db.session.add(user)
-#             db.session.commit()
-            
-#             # Send welcome email
-#             try:
-#                 emailer.send_welcome_email(user)
-#             except Exception as e:
-#                 print(f"Failed to send welcome email: {e}")
-        
-#         else:
-#             # Update existing user's OAuth provider info if not already set
-#             if provider.lower() not in (user.oauth_providers or ''):
-#                 providers = user.oauth_providers.split(',') if user.oauth_providers else []
-#                 providers.append(provider.lower())
-#                 user.oauth_providers = ','.join(providers)
-                
-#             # Update user info if needed
-#             if not user.name and name:
-#                 user.name = name
-#             if not user.avatar and picture:
-#                 user.avatar = picture
-                
-#             user.last_seen = datetime.utcnow()
-#             db.session.commit()
-
-#         # Generate JWT tokens
-#         access_token_jwt = user.make_token(token_type='access')
-#         refresh_token_jwt = user.make_token(token_type='refresh')
-
-#         # Prepare response data
-#         response_data = {
-#             "success": True,
-#             "access_token": access_token_jwt,
-#             "refresh_token": refresh_token_jwt,
-#             "user": json.dumps(user.get_summary()),  # Proper JSON encoding
-#             "provider": provider,
-#             "redirect": "/users/personal"
-#         }
-
-#         # Clean up Redis state data
-#         redis_clients.delete(f'oauth2_state:{oauth2_state}')
-        
-#         # Get client callback URL
-#         client_callback_url = redis_clients.get(f'callback_url:{oauth2_state}')
-#         if client_callback_url:
-#             if isinstance(client_callback_url, bytes):
-#                 client_callback_url = client_callback_url.decode('utf-8')
-#             redis_clients.delete(f'callback_url:{oauth2_state}')
-            
-#             # Redirect to client with tokens
-#             return redirect(f"{client_callback_url}?{urlencode(response_data)}")
-
-#         # If no client callback, create response with cookies
-#         response = make_response(success_response(f"{provider} authentication successful", data=response_data))
-        
-#         # Set secure cookies
-#         cookie_options = {
-#             'httponly': True,
-#             'secure': current_app.config.get('HTTPS_ONLY', False),
-#             'samesite': 'Strict',
-#             'max_age': current_app.config.get('JWT_ACCESS_TOKEN_EXPIRES', timedelta(hours=1)).total_seconds()
-#         }
-        
-#         response.set_cookie('access_token', access_token_jwt, **cookie_options)
-#         response.set_cookie('refresh_token', refresh_token_jwt, **cookie_options)
-        
-#         return response
-
-#     except requests.Timeout:
-#         return handle_error_redirect("Authentication request timed out", 408)
-#     except requests.RequestException as e:
-#         traceback.print_exc()
-#         return handle_error_redirect(f"Network error during authentication: {str(e)}", 503)
-#     except Exception as e:
-#         traceback.print_exc()
-#         return handle_error_redirect(f"Authentication failed: {str(e)}", 500)
-
-
-
-# @user_bp.route('/users/callback/<provider>', methods=['GET', 'POST'])
-# @jwt_required(optional=True)
-# @limiter.exempt
-# def oauth2_callback(provider):
-#     """
-#     Handle OAuth callback from providers
-#     """
-#     try:
-        
-#         print("===== Incoming OAuth2 Callback =====")
-#         print(f"Provider: {provider}")
-
-#         # Fix: Correct spelling
-#         print(f"Referrer: {request.referrer}")
-#         print(f"Origin: {request.headers.get('Origin')}")
-#         print(f"Client-Callback-Url: {request.headers.get('"Client-Callback-Url"')}")
-        
-#         # Who sent it
-#         ip = request.headers.get('X-Forwarded-For', request.remote_addr)
-#         print(f"Client IP: {ip}")
-#         print(f"User-Agent: {request.headers.get('User-Agent')}")
-#         print(f"Authorization Header: {request.headers.get('Authorization')}")
-
-#         # What was sent
-#         print(f"Query Params (GET): {request.args.to_dict()}")
-#         print(f"Form Data (POST): {request.form.to_dict()}")
-
-#         # ===================
-#         # Check if user is already authenticated
-#         if get_jwt_identity() is not None:
-#             return success_response("Already authenticated", data={"redirect": "/users/personal"})
-
-#         provider_data = get_oauth2providers(current_app).get(provider.lower())
-#         # provider_data = oauth2providers.get(provider.lower())
-        
-#         if provider_data is None:
-#             return error_response(f"Provider '{provider}' not found", status_code=404)
-
-#         # Handle authentication errors from provider
-#         if 'error' in request.args or 'error' in request.form:
-#             error_description = request.args.get('error_description') or request.form.get('error_description') or 'Authentication failed'
-#             return error_response(f"Authentication error: {error_description}", status_code=400)
-
-#         # Validate state parameter
-#         oauth2_state = request.args.get('state') or request.form.get('state')
-#         if not oauth2_state:
-#             return error_response("Missing state parameter", status_code=400)
-        
-#         stored_state_data = redis_clients.get(f'oauth2_state:{oauth2_state}')
-#         if not stored_state_data:
-#             return error_response("Invalid or expired state parameter", status_code=401)
-
-#         # Get authorization code
-#         auth_code = request.args.get('code') or request.form.get('code')
-#         if not auth_code:
-#             return error_response("Missing authorization code", status_code=400)
-
-#         # Exchange code for access token
-#         redirect_uri = url_for('apis.oauth2_callback', provider=provider.lower(), _external=True)
-        
-#         token_data = {
-#             'client_id': provider_data['client_id'],
-#             'client_secret': provider_data['client_secret'],
-#             'code': auth_code,
-#             'grant_type': 'authorization_code',
-#             'redirect_uri': redirect_uri,
-#         }
-
-#         headers = {'Accept': 'application/json'}
-#         if provider.lower() == 'apple':
-#             headers['Content-Type'] = 'application/x-www-form-urlencoded'
-
-#         token_response = requests.post(
-#             provider_data['token_url'],
-#             data=token_data,
-#             headers=headers,
-#             timeout=30
-#         )
-
-#         if token_response.status_code != 200:
-#             return error_response(f"Failed to obtain access token: {token_response.text}", status_code=401)
-
-#         token_json = token_response.json()
-#         access_token = token_json.get('access_token')
-#         if not access_token:
-#             return error_response("No access token received from provider", status_code=401)
-
-#         # Get user information from provider
-#         user_info = None
-#         if provider_data['userinfo']['url']:
-#             user_response = requests.get(
-#                 provider_data['userinfo']['url'],
-#                 headers={'Authorization': f'Bearer {access_token}'},
-#                 timeout=30
-#             )
-            
-#             if user_response.status_code != 200:
-#                 return error_response("Failed to retrieve user information", status_code=401)
-            
-#             user_info = user_response.json()
-#         else:
-#             # For Apple, user info comes in the token response or form data
-#             user_info = token_json.get('id_token_payload', {})
-#             if request.form.get('user'):
-#                 # import json
-#                 user_data = json.loads(request.form.get('user'))
-#                 user_info.update(user_data)
-
-#         # Extract user data using provider-specific extractors
-#         email = provider_data['userinfo']['email'](user_info)
-#         name = provider_data['userinfo']['name'](user_info)
-#         picture = provider_data['userinfo']['picture'](user_info)
-#         provider_id = provider_data['userinfo']['id'](user_info)
-
-#         if not email:
-#             return error_response("Email not provided by OAuth provider", status_code=400)
-
-#         # Find existing user or create new one
-#         user = db.session.scalar(sa.select(User).where(User.email == email))
-        
-#         if user is None:
-#             # Create new user
-#             username = email.split('@')[0]
-#             # Ensure username is unique
-#             counter = 1
-#             original_username = username
-#             while db.session.scalar(sa.select(User).where(User.username == username)):
-#                 username = f"{original_username}{counter}"
-#                 counter += 1
-
-#             # Get default role
-#             role = get_or_create(db.session, Role, {'name': "user"}, name="user")[0]
-            
-#             user = User(
-#                 email=email,
-#                 username=username,
-#                 name=name or '',
-#                 avatar=picture or '',
-#                 oauth_providers=provider.lower(),
-#                 ip=user_ip(),
-#                 isvalid_email=True,  # OAuth users are considered verified
-#                 provider_id=provider_id
-#             )
-#             user.set_password(secrets.token_urlsafe(16))  # Random password
-#             user.roles.append(role)
-            
-#             db.session.add(user)
-#             db.session.commit()
-            
-#             # Send welcome email
-#             try:
-#                 emailer.send_welcome_email(user)
-#             except Exception as e:
-#                 print(f"Failed to send welcome email: {e}")
-        
-#         else:
-#             # Update existing user's OAuth provider info if not already set
-#             if provider.lower() not in (user.oauth_providers or ''):
-#                 providers = user.oauth_providers.split(',') if user.oauth_providers else []
-#                 providers.append(provider.lower())
-#                 user.oauth_providers = ','.join(providers)
-                
-#             # Update user info if needed
-#             if not user.name and name:
-#                 user.name = name
-#             if not user.avatar and picture:
-#                 user.avatar = picture
-                
-#             user.last_seen = datetime.utcnow()
-#             db.session.commit()
-
-#         # Generate JWT tokens
-#         access_token_jwt = user.make_token(token_type='access')
-#         refresh_token_jwt = user.make_token(token_type='refresh')
-
-#         # Prepare response data
-#         response_data = {
-#             "success": True,
-#             "access_token": access_token_jwt,
-#             "refresh_token": refresh_token_jwt,
-#             # "user": user.get_summary(),
-#             "user": json.dumps(user.get_summary()),  # Proper JSON encoding
-#             "provider": provider,
-#             "redirect": "/users/personal"
-#         }
-
-#         # Clean up Redis state data
-#         redis_clients.delete(f'oauth2_state:{oauth2_state}')
-        
-#         # Get client callback URL
-#         client_callback_url = redis_clients.get(f'callback_url:{oauth2_state}')
-#         if client_callback_url:
-#             if isinstance(client_callback_url, bytes):
-#                 client_callback_url = client_callback_url.decode('utf-8')
-#             redis_clients.delete(f'callback_url:{oauth2_state}')
-            
-#             # Redirect to client with tokens
-#             return redirect(f"{client_callback_url}?{urlencode(response_data)}")
-
-#         # If no client callback, create response with cookies
-#         response = make_response(success_response(f"{provider} authentication successful", data=response_data))
-        
-#         # Set secure cookies
-#         cookie_options = {
-#             'httponly': True,
-#             'secure': current_app.config.get('HTTPS_ONLY', False),
-#             'samesite': 'Strict',
-#             'max_age': current_app.config.get('JWT_ACCESS_TOKEN_EXPIRES', timedelta(hours=1)).total_seconds()
-#         }
-        
-#         response.set_cookie('access_token', access_token_jwt, **cookie_options)
-#         response.set_cookie('refresh_token', refresh_token_jwt, **cookie_options)
-        
-#         return response
-
-#     except requests.Timeout:
-#         return error_response("Authentication request timed out", status_code=408)
-#     except requests.RequestException as e:
-#         traceback.print_exc()
-#         return error_response(f"Network error during authentication: {str(e)}", status_code=503)
-#     except Exception as e:
-#         traceback.print_exc()
-#         return error_response(f"Authentication failed: {str(e)}", status_code=500)
-
 
 @user_bp.route('/users/link-social', methods=['POST'])
 @jwt_required()
@@ -1498,7 +1008,6 @@ def unlink_social_account(provider):
     except Exception as e:
         return error_response(f"Failed to unlink account: {str(e)}", status_code=500)
 
-
 @user_bp.route('/users/linked-accounts', methods=['GET'])
 @jwt_required()
 @limiter.exempt
@@ -1528,143 +1037,6 @@ def get_linked_accounts():
     
     except Exception as e:
         return error_response(f"Failed to get linked accounts: {str(e)}", status_code=500)
-
-# @user_bp.route('/users/<user_id>', methods=['PUT', 'POST'])
-# @jwt_required()
-# @limiter.exempt
-# def update_user(user_id):
-#     try:
-#         # Get the user to update
-#         if user_id is not None:
-#             user = User.get_user(username=user_id)
-#             if not user:
-#                 return error_response("User not found.", status_code=404)
-#         else:
-#             user = current_user
-            
-#         data = request.json
-#         if not data:
-#             return error_response("No data provided for update.", status_code=400)
-        
-#         # Sanitize input data
-#         data = sanitize_input(data)
-        
-#         # Restrict access to only the account owner or an admin
-#         if current_user.id != user.id and not getattr(current_user, "is_admin", False):
-#             return error_response("Unauthorized: Only the account owner or admin can update this user.", status_code=403)
-
-#         # Validate individual fields if they are present
-#         if 'email' in data and data['email'] != user.email:
-#             if not validate_email_format(data['email']):
-#                 return error_response("Invalid email format", status_code=400)
-#             if db.session.scalar(sa.select(User).where(User.email == data['email'])):
-#                 return error_response('Please use a different email address')
-        
-#         if 'phone' in data and data['phone'] != user.phone:
-#             if not validate_phone_format(data['phone']):
-#                 return error_response("Phone number must contain only digits (10-15 characters)", status_code=400)
-#             if db.session.scalar(sa.select(User).where(User.phone == data['phone'])):
-#                 return error_response('Please use a different phone number')
-        
-#         if 'username' in data and data['username'] != user.username:
-#             if not validate_username_format(data['username']):
-#                 return error_response("Username must contain only letters, numbers, and underscores (3-30 characters)", status_code=400)
-#             if db.session.scalar(sa.select(User).where(User.username == data['username'])):
-#                 return error_response('Please use a different username')
-
-#         # Validate current password if provided
-#         if 'current_password' in data and not user.check_password(data['current_password']):
-#             return error_response('Current password is incorrect')
-
-#         if 'confirm_password' in data and data['confirm_password'] != data.get('new_password'):
-#             return error_response('Confirm password does not match new password')
-
-#         # Check if this is an email/phone update that requires re-authentication
-#         email_changed = 'email' in data and data['email'] != user.email
-#         phone_changed = 'phone' in data and data['phone'] != user.phone
-#         username_changed = 'username' in data and data['username'] != user.username
-        
-#         # Update user attributes with validation
-#         if 'name' in data:
-#             if data['name'] and not re.match(r"^[a-zA-Z\s'-]{2,100}$", data['name']):
-#                 return error_response("Name must contain only letters, spaces, hyphens, and apostrophes (2-100 characters)")
-#             user.name = data['name']
-        
-#         if 'username' in data:
-#             user.username = data['username']
-#         if 'phone' in data:
-#             user.phone = data['phone']
-#         if 'email' in data:
-#             user.email = data['email']
-#         if 'about_me' in data:
-#             if len(data['about_me']) > 1000:
-#                 return error_response("About me section cannot exceed 1000 characters")
-#             user.about_me = data['about_me']
-#         if 'avatar' in data:
-#             user.avatar = data['avatar']
-        
-#         user.updated_at = func.now()
-        
-#         # Handle DOB update
-#         if 'dob' in data:
-#             if data['dob']:
-#                 try:
-#                     user.dob = datetime.strptime(data['dob'], '%Y-%m-%d').date()
-#                 except ValueError:
-#                     return error_response("Invalid date format. Use YYYY-MM-DD")
-#             else:
-#                 user.dob = None
-        
-#         # Handle languages update
-#         if 'languages' in data:
-#             user.languages = []
-#             for lang_id in data['languages']:
-#                 language = Language.query.get(lang_id)
-#                 if language:
-#                     user.languages.append(language)
-
-#         # Update password only if provided
-#         if 'new_password' in data and data['new_password']:
-#             if len(data['new_password']) < 3:
-#                 return error_response("New password must be at least 8 characters long")
-#             user.set_password(data['new_password'])
-
-#         # Commit changes
-#         db.session.commit()
-        
-#         # Get updated user data
-#         updated_user_data = user.get_summary()
-        
-#         if email_changed or phone_changed or username_changed:
-#             # Generate new tokens for security
-#             access_token = user.make_token(token_type='access')
-#             refresh_token = user.make_token(token_type='refresh')
-
-#             updated_user_data['access_token'] = access_token
-#             updated_user_data['refresh_token'] = refresh_token
-
-#             response = make_response(
-#                 success_response(
-#                     f"{user.username} updated successfully.",
-#                     data=updated_user_data
-#                 )
-#             )
-
-#             # Set cookies for web clients
-#             response.set_cookie('access_token', access_token, httponly=True, secure=True, samesite='Strict')
-#             response.set_cookie('access_token_cookie', access_token, httponly=True, secure=True, samesite='Strict')
-#             response.set_cookie('refresh_token_cookie', refresh_token, httponly=True, secure=True, samesite='Strict')
-#             response.set_cookie('refresh_token', refresh_token, httponly=True, secure=True, samesite='Strict')
-            
-#             return response
-        
-#         return success_response("User updated successfully.", data=updated_user_data)
-    
-#     except Exception as e:
-#         print(f"Error updating user: {e}")
-#         db.session.rollback()
-#         return error_response(f"An error occurred while updating user: {str(e)}")
-
 
 @user_bp.route('/users/<user_id>', methods=['PUT', 'POST'])
 @user_bp.route('/users', methods=['PUT'])
@@ -1970,364 +1342,7 @@ def change_password():
     except Exception as e:
         return error_response(f"Unexpected error: {str(e)}", status_code=500)
 
-# from flask_expects_json import expects_json
-# @user_bp.route("users/recover-password", methods=['POST'])
-# @jwt_required(optional=True)
-# @expects_json()
-# @limiter.exempt
-# def recover_password():
-#     try:
-#         # Check if the user is already authenticated (using JWT token)
-#         user_identity = get_jwt_identity()  # Attempt to get the current user's identity from the JWT token
-#         if user_identity:
-#             return error_response("You are already authenticated. No need to try reset of password.", data={"redirect": url_for('showcase.index')})
-
-#         # Parse and validate the JSON request payload
-#         data = request.json
-#         if not data:
-#             return error_response('Invalid request: No JSON data provided.', status_code=400)
-
-#         try:
-#             validate(instance=data, schema=recover_password_schema)
-#         except ValidationError as ve:
-#             return error_response(friendly_error(ve), status_code=400)
-
-#         # Extract email after validation
-#         username = data['username']
-
-#         # Handle the password reset logic
-#         user = User.get_user(username)
-#         if user:
-#             """ 
-#             Here, 1. send reset email to users. 2. generate reset-token and link to reset passed in the request data. So that any client can utilize seamlessly.
-#             weather they prefer sending same link or customizing their email experience with different client(web, mobile, IOT, desktop etc)
-#             """
-#             # Generate a 5-character verification code using Faker
-#             verification_code = fake.lexify(text='?????').upper()  # Generates a 5-character random string
-#             session[username] = verification_code  # Store in session with email as key
-#             session['permanent'] = True  # Mark session as permanent
-#             # current_app.permanent_session_lifetime = current_app.config['JWT_ACCESS_TOKEN_EXPIRES']
-#             current_app.permanent_session_lifetime = timedelta(hours=1)
-#             user.verification_code = verification_code # so it can get passed to template in email sender function
-            
-#             emailer.reset_email(user)
-#             token = user.make_token(token_type="reset_password")
-#             data = {
-#                 'token': token,
-#                 "link": url_for('apis.process_token', token=token, email=user.email, _external=True)
-#                 # 'redirect': url_for('showcase.index')
-#                 }
-#             return success_response('Password Recover email sent. You can also send reset token included in this response to user.', data=data)
-#         else:
-#             return error_response(f'No user found with the provided username <{username}>.', status_code=404)
-
-#     except Exception as e:
-#         traceback.print_exc()
-#         return error_response(f'An internal server error occurred. Please try again later.', status_code=500)
-
-# v2 of recover-password
-# JSON schema for request validation
-
-
-from flask_expects_json import expects_json
-from jsonschema import ValidationError
-import traceback
-
-# @user_bp.route("/users/recover-password", methods=['POST'])
-# @jwt_required(optional=True)
-# @expects_json(recover_password_schema)
-# @limiter.limit("5 per minute")  # Rate limiting for security
-# def recover_password():
-#     """
-#     Password recovery endpoint that sends reset instructions to user's registered contact.
-    
-#     Expected payload:
-#     {
-#         "username": "user@example.com",  # Can be email, username, or phone
-#         "rememberFor30Days": false       # Optional preference flag
-#     }
-    
-#     Returns:
-#     - 200: Recovery email sent successfully
-#     - 400: Invalid request data
-#     - 404: User not found
-#     - 429: Rate limit exceeded
-#     - 500: Internal server error
-#     """
-#     try:
-#         # Check if user is already authenticated
-#         current_user_identity = get_jwt_identity()
-#         if current_user_identity:
-#             logger.info(f"Authenticated user {current_user_identity} attempted password recovery")
-#             return error_response(
-#                 "You are already signed in. Please sign out first to recover a different account's password.",
-#                 data={"redirect": url_for('showcase.index')},
-#                 status_code=400
-#             )
-
-#         # Get validated request data
-#         data = request.get_json()
-#         username = data['username'].strip()
-#         remember_preference = data.get('rememberFor30Days', False)
-
-#         # Input sanitization
-#         if not username:
-#             return error_response('Username cannot be empty.', status_code=400)
-
-#         # Attempt to find user by username, email, or phone
-#         user = User.get_user(username)  # This method should check all identifier types
-        
-#         if not user:
-#             # Security: Don't reveal whether user exists or not
-#             # Always return success to prevent user enumeration attacks
-#             logger.warning(f"Password recovery attempted for non-existent user: {username}")
-#             return success_response(
-#                 'If an account with that identifier exists, recovery instructions have been sent.',
-#                 data={"message": "Please check your email and phone for recovery instructions."}
-#             )
-
-#         # Verify user account is active
-#         if hasattr(user, 'is_active') and not user.is_active:
-#             logger.warning(f"Password recovery attempted for inactive user: {user.id}")
-#             return success_response(
-#                 'If an account with that identifier exists, recovery instructions have been sent.',
-#                 data={"message": "Please check your email and phone for recovery instructions."}
-#             )
-
-#         # Generate secure verification code
-#         verification_code = fake.lexify(text='?????').upper()
-        
-#         # Store verification code securely
-#         # Consider using Redis or database instead of session for better scalability
-#         cache_key = f"password_recovery:{user.id}"
-#         session[cache_key] = {
-#             'verification_code': verification_code,
-#             'user_id': user.id,
-#             'username': username,
-#             'remember_preference': remember_preference,
-#             'timestamp': datetime.now(timezone.utc).isoformat()
-#         }
-#         session.permanent = True
-#         current_app.permanent_session_lifetime = timedelta(hours=1)
-        
-#         # Set verification code on user object for email template
-#         user.verification_code = verification_code
-#         user.remember_remember_me = remember_preference
-        
-#         # Send recovery email
-#         try:
-#             email_sent = emailer.reset_email(user)
-#             if not email_sent:
-#                 logger.error(f"Failed to send recovery email to user {user.id}")
-#                 return error_response(
-#                     'Unable to send recovery email at this time. Please try again later.',
-#                     status_code=500
-#                 )
-#         except Exception as email_error:
-#             logger.error(f"Email sending error for user {user.id}: {str(email_error)}")
-#             return error_response(
-#                 'Unable to send recovery email at this time. Please try again later.',
-#                 status_code=500
-#             )
-        
-#         # Generate secure reset token
-#         reset_token = user.make_token(token_type="reset_password")
-#         reset_link = url_for('apis.process_token', 
-#                            token=reset_token, 
-#                            email=user.email, 
-#                            _external=True)
-        
-#         # Prepare response data
-#         response_data = {
-#             'token': reset_token,
-#             'link': reset_link,
-#             'expires_in': '1 hour',
-#             'message': 'Recovery instructions sent to your registered email address.'
-#         }
-        
-#         # Log successful recovery attempt
-#         logger.info(f"Password recovery initiated for user {user.id} via {username}")
-        
-#         return success_response(
-#             'Password recovery instructions have been sent. Please check your email.',
-#             data=response_data
-#         )
-
-#     except ValidationError as ve:
-#         logger.warning(f"Invalid recovery request: {str(ve)}")
-#         return error_response(
-#             'Invalid request format. Please check your input.',
-#             status_code=400
-#         )
-    
-#     except Exception as e:
-#         logger.error(f"Password recovery error: {str(e)}")
-#         traceback.print_exc()
-#         return error_response(
-#             'An unexpected error occurred. Please try again later.',
-#             status_code=500
-#         )
-
-def generate_secure_code(length: int = 5) -> str:
-    """Generate cryptographically secure verification code"""
-    alphabet = string.ascii_uppercase + string.digits
-    return ''.join(secrets.choice(alphabet) for _ in range(length))
-
-# @user_bp.route("/users/recover-password", methods=['POST'])
-# @jwt_required(optional=True)
-# @expects_json(recover_password_schema)
-# @limiter.limit("5 per minute")
-# def recover_password():
-#     """
-#     Initiate password recovery process.
-    
-#     Expected payload:
-#     {
-#         "username": "user@example.com",
-#         "rememberFor30Days": false
-#     }
-    
-#     Returns:
-#     - 200: Recovery instructions sent
-#     - 400: Invalid request or already authenticated
-#     - 429: Rate limit exceeded
-#     - 500: Internal server error
-#     """
-#     try:
-#         # Check authentication status
-#         current_user_identity = get_jwt_identity()
-#         if current_user_identity:
-#             logger.info(f"Authenticated user {current_user_identity} attempted password recovery")
-#             return error_response(
-#                 "You are already signed in. Please sign out first to recover a different account's password.",
-#                 data={"redirect": url_for('showcase.index')},
-#                 status_code=400
-#             )
-
-#         # Get and validate request data
-#         data = request.get_json()
-#         username = data['username'].strip()
-#         remember_preference = data.get('rememberFor30Days', False)
-
-#         if not username:
-#             return error_response('Username cannot be empty.', status_code=400)
-
-#         # Rate limiting check
-#         client_ip = get_remote_address()
-#         attempts, allowed = redis_service.increment_rate_limit(
-#             f"{client_ip}:{username}", 
-#             window=300, 
-#             limit=5
-#         )
-        
-#         if not allowed:
-#             logger.warning(f"Rate limit exceeded for recovery attempt: {client_ip}:{username}")
-#             return error_response(
-#                 'Too many recovery attempts. Please try again in 5 minutes.',
-#                 status_code=429
-#             )
-
-#         # Find user by identifier
-#         user = User.get_user(username)
-        
-#         if not user:
-#             # Security: Always return success to prevent user enumeration
-#             logger.warning(f"Password recovery attempted for non-existent user: {username}")
-#             return success_response(
-#                 'If an account exists with that identifier, recovery instructions have been sent.',
-#                 data={"message": "Please check your email for recovery instructions."}
-#             )
-
-#         # Check user account status
-#         if hasattr(user, 'is_active') and not user.is_active:
-#             logger.warning(f"Password recovery attempted for inactive user: {user.id}")
-#             return error_response('Password recovery attempted for inactive user.', 400)
-#             # return success_response(
-#             #     'If an account exists with that identifier, recovery instructions have been sent.',
-#             #     data={"message": "Please check your email for recovery instructions."}
-#             # )
-
-#         # Generate secure verification code
-#         verification_code = generate_secure_code()
-        
-#         # Store recovery data in Redis
-#         recovery_data = {
-#             'verification_code': verification_code,
-#             'user_id': user.id,
-#             'username': username,
-#             'remember_preference': remember_preference,
-#             'client_ip': client_ip,
-#             'user_agent': request.headers.get('User-Agent', 'Unknown')
-#         }
-        
-#         if not redis_service.set_recovery_data(
-#             user.id, 
-#             recovery_data, 
-#             current_app.config['PASSWORD_RECOVERY_CODE_EXPIRY']
-#         ):
-#             logger.error(f"Failed to store recovery data for user {user.id}")
-#             return error_response(
-#                 'Unable to process recovery request. Please try again.',
-#                 status_code=500
-#             )
-        
-#         # Set verification code on user object for email template
-#         user.verification_code = verification_code
-#         user.remember_preference = remember_preference
-        
-#         # Send recovery email
-#         try:
-#             email_sent = emailer.recover_password_email(user)
-#             if not email_sent:
-#                 logger.error(f"Failed to send recovery email to user {user.id}")
-#                 return error_response(
-#                     'Unable to send recovery email. Please try again later.',
-#                     status_code=500
-#                 )
-#         except Exception as email_error:
-#             traceback.print_exc()
-#             logger.error(f"Email sending error for user {user.id}: {str(email_error)}")
-#             return error_response(
-#                 'Unable to send recovery email. Please try again later.',
-#                 status_code=500
-#             )
-        
-#         # Generate secure reset token
-#         reset_token = user.make_token(token_type="reset_password")
-#         reset_link = url_for('users.verify_recovery_code', token=reset_token, _external=True)
-        
-#         # Prepare response
-#         response_data = {
-#             'token': reset_token,
-#             'link': reset_link,
-#             'expires_in': '1 hour',
-#             'next_step': 'Enter the verification code sent to your email'
-#         }
-        
-#         logger.info(f"Password recovery initiated for user {user.id} via {username}")
-        
-#         return success_response(
-#             'Recovery instructions have been sent. Please check your email for the verification code.',
-#             data=response_data
-#         )
-
-#     except ValidationError as ve:
-#         logger.warning(f"Invalid recovery request: {str(ve)}")
-#         return error_response(
-#             'Invalid request format. Please check your input.',
-#             status_code=400
-#         )
-    
-#     except Exception as e:
-#         logger.error(f"Password recovery error: {str(e)}")
-#         traceback.print_exc()
-#         return error_response(
-#             'An unexpected error occurred. Please try again later.',
-#             status_code=500
-#         )
-
 # v2
-
 @user_bp.route("/users/recover-password", methods=['POST'])
 @jwt_required(optional=True)
 @expects_json(recover_password_schema)
@@ -2417,6 +1432,10 @@ def recover_password():
         # Generate secure verification code
         verification_code = generate_secure_code()
         
+        # Generate verification codes (separate for email and SMS)
+        email_verification_code = generate_secure_code(6)
+        sms_verification_code = generate_secure_code(6)
+        
         # Generate secure reset token
         recover_token = user.make_token(token_type="recover_password")
         
@@ -2431,7 +1450,7 @@ def recover_password():
         print(recover_token, recovery_link)
         # Store recovery data in Redis
         recovery_data = {
-            'verification_code': verification_code,
+            'verification_code': verification_code or email_verification_code,
             'user_id': user.id,
             'username': username,
             'remember_preference': remember_preference,
@@ -2461,21 +1480,53 @@ def recover_password():
         user.client_ip = client_ip
         user.user_agent = request.headers.get('User-Agent', 'Unknown')
         
-        # Send recovery email
+        # # Send recovery email
+        # try:
+            
+        #     email_sent = emailer.recover_password_email(user)
+        #     if not email_sent:
+        #         logger.error(f"Failed to send recovery email to user <{user.email, user.id, email_sent}>")
+        #         return error_response(
+        #             'Unable to send recovery email. Please try again later.',
+        #             status_code=500
+        #         )
+                
+        # except Exception as email_error:
+        #     traceback.print_exc()
+        #     logger.error(f"Email sending error for user {user.id}: {str(email_error)}")
+        #     return error_response(
+        #         'Unable to send recovery email. Please try again later.',
+        #         status_code=500
+        #     )
+        
+        # Send recovery via email and SMS
+        email_sent = False
+        sms_sent = False
+        
         try:
+            # Send email with verification code
             email_sent = emailer.recover_password_email(user)
             if not email_sent:
-                logger.error(f"Failed to send recovery email to user <{user.email, user.id, email_sent}>")
-                return error_response(
-                    'Unable to send recovery email. Please try again later.',
-                    status_code=500
-                )
-                
+                logger.error(f"Failed to send recovery email to user {user.id}")
         except Exception as email_error:
             traceback.print_exc()
             logger.error(f"Email sending error for user {user.id}: {str(email_error)}")
+        
+        # Send SMS if phone number available
+        if user.phone:
+            try:
+                sms_sent = send_password_reset_sms(user.phone, sms_verification_code)
+                if not sms_sent:
+                    logger.warning(f"Failed to send recovery SMS to {user.phone}")
+            except Exception as sms_error:
+                traceback.print_exc()
+                logger.error(f"SMS sending error for user {user.id}: {str(sms_error)}")
+        
+        # Check if at least one method succeeded
+        if not email_sent and not sms_sent:
+            redis_service.delete_recovery_data(user.id)
             return error_response(
-                'Unable to send recovery email. Please try again later.',
+                'Unable to send recovery codes. Please try again later.',
                 status_code=500
             )
         
@@ -2509,43 +1560,6 @@ def recover_password():
             'An unexpected error occurred. Please try again later.',
             status_code=500
         )
-
-def _construct_default_callback_url():
-    """Construct default callback URL from request origin"""
-    origin = request.headers.get('Origin') or request.headers.get('Referer', '')
-    if origin:
-        from urllib.parse import urlparse
-        parsed = urlparse(origin)
-        base_url = f"{parsed.scheme}://{parsed.netloc}"
-        return f"{base_url}/auth/verify-recovery"
-    return None
-
-def _is_valid_callback_url(url):
-    """Validate callback URL against whitelist"""
-    from urllib.parse import urlparse
-    
-    ALLOWED_CALLBACK_DOMAINS = current_app.config.get('ALLOWED_CALLBACK_DOMAINS', [
-        'localhost',
-        '127.0.0.1',
-        'salesnet.ng',
-        'api.salesnet.ng'
-    ])
-    
-    try:
-        parsed = urlparse(url)
-        domain = parsed.netloc.lower()
-        
-        # Remove port if present
-        if ':' in domain:
-            domain = domain.split(':')[0]
-            
-        return any(
-            domain == allowed or domain.endswith(f'.{allowed}')
-            for allowed in ALLOWED_CALLBACK_DOMAINS
-        )
-    except Exception:
-        return False
-
 
 @user_bp.route("/users/verify-recovery-code", methods=['POST'])
 @jwt_required(optional=True)
@@ -2702,7 +1716,6 @@ def complete_password_reset():
             status_code=500
         )
 
-
 # # Unified route to handle all token-related actions (reset password, email verification, etc.)
 @user_bp.route("/users/process-token/<token>", methods=['GET', 'POST'])
 @jwt_required(optional=True)
@@ -2764,184 +1777,299 @@ def process_token(token: str = None):
         traceback.print_exc()
         return error_response(f'An error occurred: {str(e)}')
 
-# ==========OAUTH================
-# endpoint to initialize OAuth
 
-# @user_bp.route('/users/authorize/<provider>')
-# @jwt_required(optional=True)
-# @limiter.exempt
-# def oauth2_authorize(provider):
-#     try:
-#         # Check if the user is already authenticated
-#         if get_jwt_identity() is not None:
-#             return success_response(f"Already signed in as {get_jwt_identity()['username']}")
+# ========================== VERIFICATION AUTH ====================
+# Add these routes to your existing user_bp routes file
 
-#         provider_data = oauth2providers.get(provider)
-#         if provider_data is None:
-#             return error_response("Provider not found", status_code=404)
-
-#         # Generate a random string for the state parameter
-#         oauth2_state = secrets.token_urlsafe(16)
-#         redis_clients.setex(f'oauth2_state:{oauth2_state}', 300, provider)  # Store state with a 5-minute expiration
+@user_bp.route("/users/initiate-signup", methods=['POST'])
+@csrf.exempt
+# @limiter.limit("10 per hour")
+@limiter.exempt
+@jwt_required(optional=True)
+@enhanced_validation(signup_schema)
+def initiate_signup():
+    """
+    Step 1: Validate user data and send verification codes
+    Does NOT create user in database yet
+    """
+    try:
+        user_identity = get_jwt_identity()
+        if user_identity:
+            return error_response("You're already signed in. Logout first to create new accounts.")
         
-#         # Get the client callback URL from headers or set a default
-#         client_callback_url = request.headers.get('Client-Callback-Url') 
-#         redirect_uri = url_for('apis.oauth2_callback', provider=provider, _external=True)
+        if request.content_type != 'application/json':
+            return error_response("Content-Type must be application/json")
         
-#         # Store the callback URL in Redis associated with the state
-#         redis_clients.setex(f'callback_url:{oauth2_state}', 300, client_callback_url)
-
-#         # Create a query string with all the OAuth2 parameters
-#         qs = urlencode({
-#             'client_id': provider_data['client_id'],
-#             'redirect_uri': redirect_uri,
-#             'response_type': 'code',
-#             'scope': ' '.join(provider_data['scopes']),
-#             'state': oauth2_state,
-#             'provider': provider,
-#         })
-
-#         data = {"redirect": provider_data['authorize_url'] + '?' + qs}
-#         return success_response(f"Redirecting for {provider} sign-in", data=data)
-    
-#     except Exception as e:
-#         traceback.print_exc()
-#         return error_response(f"An error occurred: {str(e)}")
-
-
-# @user_bp.route('/users/callback/<provider>')
-# @jwt_required(optional=True)
-# @limiter.exempt
-# def oauth2_callback(provider):
-#     try:
-#         # Check if the user is already authenticated
-#         if get_jwt_identity() is not None:
-#             return success_response("already authenticated", data={"redirect": "./account"})
-
-#         provider_data = oauth2providers.get(provider)
-#         if provider_data is None:
-#             return error_response(f"Provider not found.", status_code=404)
-
-#         # Handle authentication errors
-#         if 'error' in request.args:
-#             return error_response(f"Authentication errors occurred - {request.args.get('error')}")
-
-#         # Validate the state parameter
-#         oauth2_state_in_request = request.args.get('state')
-#         stored_provider = redis_clients.get(f'oauth2_state:{oauth2_state_in_request}')
+        data = getattr(request, 'validated_json', request.get_json())
         
-#         if not stored_provider:
-#             return error_response("Invalid or expired state parameter", status_code=401)
-
-#         # Validate the presence of the authorization code
-#         if 'code' not in request.args:
-#             return error_response("Missing authorization code", status_code=401)
-
-#         client_callback_url = request.headers.get('Client-Callback-Url') or url_for('apis.oauth2_callback', provider=provider, _external=True)
+        # print(data)
         
-#         # Exchange the authorization code for an access token
-#         response = requests.post(
-#             provider_data['token_url'], 
-#             data={
-#                 'client_id': provider_data['client_id'],
-#                 'client_secret': provider_data['client_secret'],
-#                 'code': request.args['code'],
-#                 'grant_type': 'authorization_code',
-#                 'redirect_uri': client_callback_url,
-#             }, 
-#             headers={'Accept': 'application/json'}
-#         )
+        if not data:
+            return error_response("Invalid JSON data.")
 
-#         if response.status_code != 200:
-#             return error_response("Failed to obtain access token", status_code=401)
+        # Check for existing user details
+        existing_username = db.session.scalar(sa.select(User).where(User.username == data['username']))
+        if existing_username:
+            return error_response("This username is already taken. Please choose a different one.")
 
-#         oauth2_token = response.json().get('access_token')
-#         if not oauth2_token:
-#             return error_response(f"Failed to retrieve {provider} access token", status_code=401)
+        existing_email = db.session.scalar(sa.select(User).where(User.email == data['email']))
+        if existing_email:
+            if existing_email.oauth_providers and not existing_email.password:
+                return error_response("An account with this email exists via social login. Please sign in with your social account first.")
+            return error_response("An account with this email address already exists.")
 
-#         # Use the access token to get the user's email address
-#         response = requests.get(provider_data['userinfo']['url'], headers={
-#             'Authorization': 'Bearer ' + oauth2_token,
-#             'Accept': 'application/json',
-#         })
+        existing_phone = db.session.scalar(sa.select(User).where(User.phone == data['phone']))
+        if existing_phone:
+            return error_response("This phone number is already registered.")
+
+        # Generate verification codes
+        email_code = generate_secure_code(5)
+        phone_code = generate_secure_code(5)
         
-#         if response.status_code != 200:
-#             return error_response("Failed to retrieve user info", status_code=401)
-
-#         email = provider_data['userinfo']['email'](response.json())
-
-#         # Find or create the user in the database
-#         user = db.session.scalar(db.select(User).where(User.email == email))
-#         if user is None:
-#             user = User(email=email, username=email.split('@')[0], oauth_providers=provider)
-#             user.set_password(secrets.token_urlsafe(5))
-#             db.session.add(user)
-#             db.session.commit()
-
-#         # Create JWT tokens for the user
-#         if user:
-#             access_token = user.make_token(token_type='access')
-#             refresh_token = user.make_token(token_type='refresh')
-
-#             # Prepare the response data
-#             qs = {
-#                 "access_token": access_token,
-#                 "refresh_token": refresh_token,
-#                 "redirect": "./account",
-#                 "success":True
-#             }
-#             # data = success_response(f"{provider} auth successful", data=qs)
-#             # Retrieve the callback URL from Redis using the state
-#             # client_callback_url = redis_clients.get(f'callback_url:{oauth2_state_in_request}')
-#             # print(client_callback_url)
-#             # # Remove the state from Redis after successful authentication
-#             # redis_clients.delete(f'oauth2_state:{oauth2_state_in_request}')
-#             # redis_clients.delete(f'callback_url:{oauth2_state_in_request}')
-
-#             # # Redirect to the client application with the response data
-#             # # return redirect(f"{client_callback_url}?{urlencode(response_data)}", external=True)
-#             # return redirect(f"{client_callback_url}?{urlencode(response_data)}")
+        # Generate temporary token for this signup session
+        signup_token = secrets.token_urlsafe(32)
+        
+        # Store signup data in Redis (expires in 10 minutes)
+        signup_data = {
+            'username': data['username'],
+            'email': data['email'],
+            'phone': data['phone'],
+            'name': data.get('name', ''),
+            'password': data['password'],  # Store hashed in production
+            'email_code': email_code,
+            'phone_code': phone_code,
+            'ip': user_ip(),
+            'created_at': datetime.now(timezone.utc).isoformat()
+        }
+        
+        redis_key = f'signup_pending:{signup_token}'
+        redis_clients.setex(redis_key, 600, json.dumps(signup_data))  # 10 min expiry
+        
+        # Create temporary user object for email template
+        temp_user = type('TempUser', (), {
+            'email': data['email'],
+            'phone': data['phone'],
+            'name': data.get('name', data['username']),
+            'username': data['username'],
+            'email_verification_code': email_code,
+            'phone_verification_code': phone_code
+        })()
+        
+        print(email_code, phone_code)
+        
+        # Send verification emails/SMS
+        try:
+            # Send email with verification code
+            email_sent = emailer.send_verification_code_email(temp_user)
+            if not email_sent:
+                logger.error(f"Failed to send verification email to {data['email']}")
+                return error_response("Unable to send verification email. Please try again.")
             
-#             # Retrieve the callback URL from Redis using the state
-#             client_callback_url = redis_clients.get(f'callback_url:{oauth2_state_in_request}')
+            # Send SMS with verification code (implement your SMS service)
+            sms_sent = send_verification_sms(data['phone'], phone_code)
+            if not sms_sent:
+                logger.warning(f"Failed to send verification SMS to {data['phone']}")
+                # Continue anyway - user can use email code
+                
+        except Exception as email_error:
+            traceback.print_exc()
+            logger.error(f"Verification sending error: {str(email_error)}")
+            # Clean up Redis data
+            redis_clients.delete(redis_key)
+            return error_response("Unable to send verification codes. Please try again.")
+        
+        response_data = {
+            'token': signup_token,
+            'email': data['email'],
+            'phone': data['phone'],
+            'expires_in': '10 minutes',
+            'next_step': 'Verify the codes sent to your email and phone'
+        }
+        
+        logger.info(f"Signup initiated for {data['email']}")
+        
+        return success_response(
+            "Verification codes sent! Please check your email and phone.",
+            data=response_data
+        )
 
-#             # Decode if it's a byte string
-#             if isinstance(client_callback_url, bytes):
-#                 client_callback_url = client_callback_url.decode('utf-8')
-
-#             # Remove the state from Redis after successful authentication
-#             redis_clients.delete(f'oauth2_state:{oauth2_state_in_request}')
-#             redis_clients.delete(f'callback_url:{oauth2_state_in_request}')
-
-#             # Redirect to the client application with the response data
-#             return redirect(f"{client_callback_url}?{urlencode(qs)}")
-
-#         return error_response("Unable to sign in.", status_code=401)
-
-#     except Exception as e:
-#         traceback.print_exc()
-#         return error_response(f"An error occurred: {str(e)}")
-
-
-
-# @user_bp.route('/test-providers', methods=['GET'])
-# def print_oauth_setup_instructions():
-#     """Print setup instructions for all OAuth providers"""
-#     for provider, config in oauth2providers.items():
-#         print(f"\n{'='*50}")
-#         print(f"Setup Instructions for {provider.upper()}")
-#         print(f"{'='*50}")
-#         print(f"Console URL: {config['authorize_url']}")
-#         print("\nSteps:")
-#         for step in config['steps']:
-#             print(f"  {step}")
-#         print(f"\nRequired Scopes: {', '.join(config['scopes_needed'])}")
-#         if 'note' in config:
-#             print(f"\nNote: {config['note']}")
-# # ++++++++++++++++++++++++++++++++
+    except Exception as e:
+        db.session.rollback()
+        traceback.print_exc()
+        return error_response(str(e))
 
 
-from sqlalchemy import desc, func
+@user_bp.route("/users/verify-signup", methods=['POST'])
+@csrf.exempt
+@limiter.limit("500 per minute")
+@jwt_required(optional=True)
+def verify_signup():
+    """
+    Step 2: Verify codes and create user account
+    """
+    try:
+        user_identity = get_jwt_identity()
+        if user_identity:
+            return error_response("You're already signed in.")
+        
+        data = request.get_json()
+        if not data:
+            return error_response("Invalid JSON data.")
+        
+        token = data.get('token')
+        email_code = data.get('email_code', '').upper()
+        phone_code = data.get('phone_code', '').upper()
+        
+        if not all([token, email_code, phone_code]):
+            return error_response("All fields are required.")
+        
+        # Rate limiting check
+        client_ip = get_remote_address()
+        attempts, allowed = redis_service.increment_rate_limit(
+            f"verify_signup:{client_ip}", 
+            window=300, 
+            limit=10
+        )
+        
+        if not allowed:
+            return error_response("Too many verification attempts. Please try again later.", status_code=429)
+        
+        # Get signup data from Redis
+        redis_key = f'signup_pending:{token}'
+        signup_data_str = redis_clients.get(redis_key)
+        
+        if not signup_data_str:
+            return error_response("Verification session expired. Please sign up again.", status_code=400)
+        
+        if isinstance(signup_data_str, bytes):
+            signup_data_str = signup_data_str.decode('utf-8')
+        
+        signup_data = json.loads(signup_data_str)
+        
+        # Verify codes
+        if signup_data['email_code'] != email_code:
+            return error_response("Invalid email verification code.", status_code=400)
+        
+        if signup_data['phone_code'] != phone_code:
+            return error_response("Invalid phone verification code.", status_code=400)
+        
+        # Both codes verified - create user
+        role = get_or_create(db.session, Role, {'name': "user"}, name="user")[0]
+        
+        try:
+            user = User(
+                username=signup_data['username'],
+                email=signup_data['email'],
+                phone=signup_data['phone'],
+                name=signup_data.get('name', ''),
+                ip=signup_data['ip'],
+                isvalid_email=True,  # Email is verified
+                isvalid_phone=True,  # Phone is verified
+            )
+            user.roles.append(role)
+            user.set_password(signup_data['password'])
+            db.session.add(user)
+            db.session.flush()
+            db.session.commit()
+            
+            # Clean up Redis data
+            redis_clients.delete(redis_key)
+            
+            # Send welcome email
+            try:
+                emailer.welcome_email(user)
+            except Exception as e:
+                logger.error(f"Failed to send welcome email: {e}")
+            
+            response_data = user.get_summary()
+            response_data.update({"redirect": "/auth/signin"})
+            
+            logger.info(f"User {user.username} successfully created after verification")
+            
+            return success_response(
+                "Account created successfully! You can now sign in.",
+                data=response_data
+            )
+            
+        except sa.exc.IntegrityError as e:
+            db.session.rollback()
+            redis_clients.delete(redis_key)
+            logger.error(f"IntegrityError during user creation: {str(e)}")
+            return error_response("This account information is already in use.")
+    
+    except Exception as e:
+        db.session.rollback()
+        traceback.print_exc()
+        return error_response(f"Verification failed: {str(e)}")
+
+@user_bp.route("/users/resend-verification", methods=['POST'])
+@csrf.exempt
+@limiter.limit("5 per hour")
+@jwt_required(optional=True)
+def resend_verification():
+    """
+    Resend verification code for email or phone
+    """
+    try:
+        data = request.get_json()
+        if not data:
+            return error_response("Invalid JSON data.")
+        
+        token = data.get('token')
+        resend_type = data.get('type')  # 'email' or 'phone'
+        
+        if not token or resend_type not in ['email', 'phone']:
+            return error_response("Invalid request parameters.")
+        
+        # Get signup data from Redis
+        redis_key = f'signup_pending:{token}'
+        signup_data_str = redis_clients.get(redis_key)
+        
+        if not signup_data_str:
+            return error_response("Verification session expired. Please sign up again.", status_code=400)
+        
+        if isinstance(signup_data_str, bytes):
+            signup_data_str = signup_data_str.decode('utf-8')
+        
+        signup_data = json.loads(signup_data_str)
+        
+        # Generate new code
+        new_code = generate_secure_code(5)
+        
+        # Update the code in Redis
+        if resend_type == 'email':
+            signup_data['email_code'] = new_code
+            
+            # Create temp user for email
+            temp_user = type('TempUser', (), {
+                'email': signup_data['email'],
+                'name': signup_data.get('name', signup_data['username']),
+                'email_verification_code': new_code
+            })()
+            
+            # Resend email
+            email_sent = emailer.send_verification_code_email(temp_user)
+            if not email_sent:
+                return error_response("Failed to send verification email.")
+                
+        else:  # phone
+            signup_data['phone_code'] = new_code
+            
+            # Resend SMS
+            sms_sent = send_verification_sms(signup_data['phone'], new_code)
+            if not sms_sent:
+                return error_response("Failed to send verification SMS.")
+        
+        # Update Redis with new code (extend expiry)
+        redis_clients.setex(redis_key, 600, json.dumps(signup_data))
+        
+        logger.info(f"Verification code resent for {resend_type}: {signup_data.get(resend_type)}")
+        
+        return success_response(f"New {resend_type} verification code sent successfully.")
+    
+    except Exception as e:
+        traceback.print_exc()
+        return error_response(f"Failed to resend code: {str(e)}")
 
 # v3
 @user_bp.route('/users', methods=['GET'])
@@ -3059,129 +2187,7 @@ def get_current_user():
         return error_response(f"An error occurred: {str(e)}", status_code=500)
 
 
-# @user_bp.route('/users/<user_id>', methods=['PUT', 'POST'])
-# @jwt_required()
-# @limiter.exempt
-# def update_user(user_id):
-#     try:
-#         # Get the user to update
-#         if user_id is not None:
-#             user = User.get_user(username=user_id)
-#             if not user:
-#                 return error_response("User not found.", status_code=404)
-#         else:
-#             user = current_user
-            
-#         data = request.json
-#         # print(data)
-        
-#         # Restrict access to only the account owner or an admin
-#         if current_user.id != user.id and not getattr(current_user, "is_admin", False):
-#             return error_response("Unauthorized: Only the account owner or admin can update this user.", status_code=403)
-
-#         # Perform validation checks on the data
-#         if 'username' in data and data['username'] != user.username and \
-#             db.session.scalar(sa.select(User).where(User.username == data['username'])):
-#             return error_response('please use a different username')
-
-#         if 'email' in data and data['email'] != user.email and \
-#             db.session.scalar(sa.select(User).where(User.email == data['email'])):
-#             return error_response('please use a different email address')
-        
-#         if 'phone' in data and data['phone'] != user.phone and \
-#             db.session.scalar(sa.select(User).where(User.phone == data['phone'])):
-#             return error_response('please use a different phone number')
-
-#         # Validate current password if provided
-#         if 'current_password' in data and not user.check_password(data['current_password']):
-#             return error_response('current password is incorrect')
-
-#         if 'confirm_password' in data and data['confirm_password'] != data['new_password']:
-#             return error_response('confirm password does not match new password, please confirm and be sure of your new password first')
-
-
-#         # Check if this is an email/phone update that requires re-authentication before updating
-#         email_changed = 'email' in data and data['email'] != user.email
-#         phone_changed = 'phone' in data and data['phone'] != user.phone
-        
-#         # Update user attributes
-#         user.name = data.get('name', user.name)
-#         user.username = data.get('username', user.username)
-#         user.phone = data.get('phone', user.phone)
-#         user.email = data.get('email', user.email)
-#         user.about_me = data.get('about_me', user.about_me)
-#         user.avatar = data.get('avatar', user.avatar)
-#         user.updated_at = func.now()
-        
-#         # Handle DOB update
-#         if 'dob' in data:
-#             if data['dob']:
-#                 user.dob = datetime.strptime(data['dob'], '%Y-%m-%d').date()
-#             else:
-#                 user.dob = None
-        
-#         # Handle languages update
-#         if 'languages' in data:
-#             # Clear existing languages
-#             user.languages = []
-#             # Add new languages
-#             for lang_id in data['languages']:
-#                 language = Language.query.get(lang_id)
-#                 if language:
-#                     user.languages.append(language)
-
-#         # Update password only if provided
-#         if 'new_password' in data and data['new_password'] is not None:
-#             user.set_password(data['new_password'])
-
-#         # Commit changes
-#         db.session.commit()
-        
-#         # Get updated user data
-#         updated_user_data = user.get_summary()
-        
-#         # Check if this is an email/phone update that requires re-authentication
-#         # email_changed = 'email' in data and data['email'] != user.email
-#         # phone_changed = 'phone' in data and data['phone'] != user.phone
-        
-#         if email_changed or phone_changed:
-#             # Generate new tokens for security
-#             access_token = user.make_token(token_type='access')
-#             refresh_token = user.make_token(token_type='refresh')
-
-#             # Add tokens to response
-#             updated_user_data['access_token'] = access_token
-#             updated_user_data['refresh_token'] = refresh_token
-
-#             response = make_response(
-#                 success_response(
-#                     # "Userupdated successfully. Please re-authenticate with new credentials.",
-#                     f"{user.username} updated successfully.",
-#                     data=updated_user_data
-#                 )
-#             )
-
-#             # Set cookies for web clients
-#             response.set_cookie('access_token', access_token, httponly=True, secure=True, samesite='Strict')
-#             response.set_cookie('access_token_cookie', access_token, httponly=True, secure=True, samesite='Strict')
-#             response.set_cookie('refresh_token_cookie', refresh_token, httponly=True, secure=True, samesite='Strict')
-#             response.set_cookie('refresh_token', refresh_token, httponly=True, secure=True, samesite='Strict')
-
-#             print(response)
-            
-#             return response
-        
-#         # Regular update response
-#         return success_response("User updated successfully.", data=updated_user_data)
-    
-#     except Exception as e:
-#         print(f"Error updating user: {e}")
-#         db.session.rollback()
-#         return error_response(f"An error occurred while updating user: {str(e)}")
-
-
 # # Separate route for password changes (recommended)
-
 @user_bp.route('/users/<user_id>', methods=['DELETE'])
 @jwt_required()
 @access_required('admin', 'editor', strict=False)  # Specify required roles

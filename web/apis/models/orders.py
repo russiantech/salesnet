@@ -19,94 +19,6 @@ from web.extensions import db
 # ORDER_STATUS = ['processed', 'shipped', 'in transit', 'delivered'] #pending, processing, shipped, delivered, canceled, returned
 ORDER_STATUS = ['pending', 'processing', 'shipped', 'delivered', 'canceled', 'returned', 'confirmed', 'failed'] # pending, processing, shipped, delivered, canceled, returned
 
-# class Order(db.Model):
-#     __tablename__ = 'orders'
-
-#     id = db.Column(db.Integer, primary_key=True)
-#     # order_status = db.Column(ColIntEnum(OrderStatus), default=OrderStatus.text)
-#     order_status = db.Column(db.Integer)
-#     tracking_number = db.Column(db.String(140))
-
-#     address_id = db.Column(db.Integer, db.ForeignKey('addresses.id'), nullable=False)
-#     address = db.relationship('Address', backref='orders', lazy=False)
-
-#     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
-#     user = db.relationship('User', backref='orders')
-
-#     is_deleted = db.Column(db.Boolean(), nullable=False, default=False)
-#     created_at = db.Column(db.DateTime, nullable=False, default=func.now())
-#     updated_at = db.Column(db.DateTime, nullable=False, default=func.now(), onupdate=func.now())
-
-    # def get_summary(self, include_order_items=False, include_users=False):
-    #     dto = {
-    #         'id': self.id,
-    #         'user_id': self.user_id or None,
-    #         'order_status': ORDER_STATUS[self.order_status],
-    #         'tracking_number': self.tracking_number,
-    #         'order_items_count': len(self.order_items) if self.order_items else 0,
-    #         # Please notice how we retrieve the count, through len(), instead of count()
-    #         # as we did in Product.get_summary() for comments, why? we declared the association in different places
-    #         'address_id': self.address_id,
-    #         'address': self.address.get_summary()
-    #     }
-
-    #     if include_order_items and self.order_items:
-    #         dto['order_items'] = [oi.get_summary() for oi in self.order_items]
-            
-    #     if include_users and self.user:
-    #         # dto['users'] = [user.get_summary() for user in self.user ]
-    #         if isinstance(self.user, list):  # Check if self.user is a list (or other iterable)
-    #             dto['users'] = [user.get_summary() for user in self.user]
-    #         else:  # If it's a single user object
-    #             dto['users'] = [self.user.get_summary()]
-
-
-    #     return dto
-    # 
-    # def get_summary(self, **kwargs):
-    #     """
-    #     Safe order serialization with null checks
-    #     Supported kwargs:
-    #     - include_order_items (bool)
-    #     - include_address (bool)
-    #     - include_user (bool)
-    #     - address_include_city (bool)
-    #     - address_include_state (bool)
-    #     - address_include_country (bool)
-    #     """
-    #     data = {
-    #         'id': self.id,
-    #         'tracking_number': self.tracking_number,
-    #         'order_status': self.order_status,
-    #         'total_amount': float(self.total_amount) if self.total_amount else 0.0,
-    #         'created_at': self.created_at.isoformat() if self.created_at else None,
-    #         'updated_at': self.updated_at.isoformat() if self.updated_at else None
-    #     }
-
-    #     # Handle order items
-    #     if kwargs.get('include_order_items', False):
-    #         data['items'] = [item.get_summary() for item in self.order_items]
-
-    #     # Handle address with nested options
-    #     if kwargs.get('include_address', False) and self.address:
-    #         address_kwargs = {
-    #             'include_city': kwargs.get('address_include_city', True),
-    #             'include_state': kwargs.get('address_include_state', False),
-    #             'include_country': kwargs.get('address_include_country', False)
-    #         }
-    #         data['address'] = self.address.get_summary(**address_kwargs)
-
-    #     # Handle user relationship
-    #     if kwargs.get('include_user', False):
-    #         data['user'] = {
-    #             'id': self.user_id,
-    #             'username': self.user.username if self.user else None
-    #         }
-
-    #     return data
-
-# 
-
 class Order(db.Model):
     __tablename__ = 'orders'
     
@@ -126,6 +38,18 @@ class Order(db.Model):
     delivery_date = db.Column(db.Date)
     delivery_time_slot = db.Column(db.String(50))
     delivery_option = db.Column(db.String(20), default='delivery')
+    
+    # Rider assignment
+    # rider_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    # rider = db.relationship('User', foreign_keys=[user_id], backref='rider_deliveries')
+    
+    # Rider tracking
+    assigned_at = db.Column(db.DateTime, nullable=True)
+    picked_up_at = db.Column(db.DateTime, nullable=True)
+    delivered_at = db.Column(db.DateTime, nullable=True)
+    
+    # Rider notes
+    rider_notes = db.Column(db.Text, nullable=True)
     
     created_at = db.Column(db.DateTime, nullable=False, default=func.now())
     updated_at = db.Column(db.DateTime, nullable=False, default=func.now(), onupdate=func.now())

@@ -3,8 +3,16 @@ from flask import current_app as app, render_template
 from flask_mail import Message
 from threading import Thread
 import traceback
-# from web.apis.utils.helpers import error_response, success_response
-from web.extensions import mail, logger
+from datetime import datetime
+from flask import current_app, render_template
+from web.extensions import logger
+from web.apis.utils.serializers import error_response, success_response
+from web.extensions import mail, logger, db
+
+
+# ============================================
+# EMAIL FUNCTIONS
+# ============================================
 
 def send_email(subject, sender=None, recipients=None, text_body='', html_body=''):
     """
@@ -59,39 +67,6 @@ def send_email(subject, sender=None, recipients=None, text_body='', html_body=''
         app.logger.error(f"Thread start failed: {e}")
         return False
 
-
-# 
-
-# from web import mail, app
-
-
-# def send_async_email(app, msg):
-#     """Send email in a separate thread."""
-#     with app.app_context():
-#         try:
-#             mail.send(msg)
-#             app.logger.info(f"Email sent successfully to {msg.recipients}")
-#         except Exception as e:
-#             app.logger.error(f"Email sending failed: {e}")
-
-
-# def send_email(subject, sender, recipients, text_body, html_body=None):
-#     """
-#     Build and send an email. Returns True if queued for sending.
-#     """
-#     msg = Message(subject, sender=sender, recipients=recipients)
-#     msg.body = text_body
-#     if html_body:
-#         msg.html = html_body
-
-#     try:
-#         Thread(target=send_async_email, args=(app, msg)).start()
-#         return True
-#     except Exception as e:
-#         app.logger.error(f"Thread start failed: {e}")
-#         return False
-
-# #
 def welcome_email(user):
     send_email(
         '[Salesnet] . Welcome to Internet of sales!',
@@ -101,15 +76,6 @@ def welcome_email(user):
         html_body=render_template('email/welcome.html', user=user)
     )
     
-# def recover_password_email(user):
-#     token = user.make_token(token_type="recover_password")
-#     send_email(
-#         '[Techa] . Recover Your Password',
-#         # sender="no-reply@techa.tech",
-#         recipients=[user.email],
-#         html_body=render_template('email/recover_password.html', user=user, token=token),
-#         html_body=render_template('email/recover_password.text', user=user, token=token)
-#     )
 
 def recover_password_email(user):
     """Send password recovery email with proper template variables"""
@@ -175,3 +141,152 @@ def confirm_email(user):
         text_body=render_template('email/verify.txt', user=user, token=token),
         html_body=render_template('email/verify.html', user=user, token=token)
     )
+
+def handle_verify_email(user):
+    try:
+        if user.valid_email:
+            return success_response(f'Your email address, {user.username}, is already verified.')
+        user.valid_email = True
+        db.session.commit()
+        return success_response(f'Email address verified for {user.username}.')
+    except Exception as e:
+        
+        return error_response(f"{e}")
+
+
+def send_verification_code_email(user):
+    """
+    Send email verification code during signup
+    
+    Args:
+        user: User object or temporary user object with:
+            - email
+            - name (or username)
+            - email_verification_code
+    
+    Returns:
+        bool: True if email sent successfully, False otherwise
+    """
+    try:
+        subject = "Verify Your Email - Salesnet"
+        
+        context = {
+            'name': getattr(user, 'name', None) or getattr(user, 'username', 'User'),
+            'email': user.email,
+            'email_verification_code': user.email_verification_code,
+            'year': datetime.now().year
+        }
+        
+        text_body = f"""
+        Hello {context['name']},
+        
+        Thank you for signing up with Salesnet!
+        
+        Your email verification code is: {user.email_verification_code}
+        
+        This code expires in 10 minutes.
+        
+        If you didn't request this, please ignore this email.
+        
+        Best regards,
+        The Salesnet Team
+        """
+        
+        html_body = render_template('email/verification_code.html', **context)
+        
+        result = send_email(
+            subject=subject,
+            recipients=[user.email],
+            text_body=text_body,
+            html_body=html_body
+        )
+        
+        if result:
+            logger.info(f"Verification code email sent to {user.email}")
+        else:
+            logger.error(f"Failed to send verification code email to {user.email}")
+            
+        return result
+        
+    except Exception as e:
+        logger.error(f"Error sending verification code email: {str(e)}")
+        return False
+
+
+def send_phone_verification_code_email(user):
+    """
+    Send phone verification code as backup (optional)
+    Can be used if SMS fails
+    """
+    try:
+        subject = "Your Phone Verification Code - Salesnet"
+        
+        context = {
+            'name': getattr(user, 'name', None) or getattr(user, 'username', 'User'),
+            'email': user.email,
+            'phone': user.phone,
+            'phone_verification_code': user.phone_verification_code,
+            'year': datetime.now().year
+        }
+        
+        text_body = f"""
+        Hello {context['name']},
+        
+        Your phone verification code is: {user.phone_verification_code}
+        
+        This code should have been sent to your phone {user.phone} via SMS.
+        If you didn't receive it, you can use this code instead.
+        
+        This code expires in 10 minutes.
+        
+        Best regards,
+        The Salesnet Team
+        """
+        
+        html_body = render_template('email/phone_verification_code.html', **context)
+        
+        result = send_email(
+            subject=subject,
+            recipients=[user.email],
+            text_body=text_body,
+            html_body=html_body
+        )
+        
+        return result
+        
+    except Exception as e:
+        logger.error(f"Error sending phone verification code email: {str(e)}")
+        return False
+
+
+def resend_verification_code(user, code_type='email'):
+    """
+    Resend verification code
+    
+    Args:
+        user: User object with verification code
+        code_type: 'email' or 'phone'
+    
+    Returns:
+        bool: Success status
+    """
+    try:
+        if code_type == 'email':
+            return send_verification_code_email(user)
+        elif code_type == 'phone':
+            # Send via SMS primarily, email as backup
+            from web.apis.utils.sms_service import send_verification_sms
+            
+            sms_sent = send_verification_sms(user.phone, user.phone_verification_code)
+            
+            if not sms_sent:
+                # Fallback to email
+                return send_phone_verification_code_email(user)
+                
+            return sms_sent
+        else:
+            return False
+            
+    except Exception as e:
+        logger.error(f"Error resending verification code: {str(e)}")
+        return False

@@ -43,6 +43,8 @@ from .social_mentions import SocialMention, Influencer
 from .views import View
 from .inventories import Inventory
 
+from .deliveries import Delivery
+
 
 __all__ = [
     "BaseModel",

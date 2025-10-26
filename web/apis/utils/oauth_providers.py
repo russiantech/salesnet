@@ -25,7 +25,16 @@ def get_oauth2providers(app=None):
                 'email': lambda json: json['email'],
                 'name': lambda json: json.get('name', ''),
                 'picture': lambda json: json.get('picture', ''),
-                'id': lambda json: json['id']
+                'id': lambda json: json['id'],
+                'userinfo': {
+        'email': lambda data: data.get('email'),
+        'name': lambda data: data.get('name') or f"{data.get('given_name', '')} {data.get('family_name', '')}".strip(),
+        'picture': lambda data: data.get('picture'),
+        'id': lambda data: data.get('sub'),
+        'phone_number': lambda data: data.get('phone_number'),  # Google uses this
+        'locale': lambda data: data.get('locale'),
+
+    }
             },
             'scopes': ['openid', 'email', 'profile'],
         },
@@ -39,7 +48,8 @@ def get_oauth2providers(app=None):
                 'email': lambda json: json['email'],
                 'name': lambda json: json.get('name', ''),
                 'picture': lambda json: json.get('picture', {}).get('data', {}).get('url', ''),
-                'id': lambda json: json['id']
+                'id': lambda json: json['id'],
+                'mobile': lambda json: json.get('mobile_phone', None) # Facebook may not provide phone number
             },
             'scopes': ['email', 'public_profile'],
         },
@@ -67,7 +77,8 @@ def get_oauth2providers(app=None):
                 'email': lambda json: json.get('emailAddress'),
                 'name': lambda json: f"{json.get('firstName', {}).get('localized', {}).get('en_US', '')} {json.get('lastName', {}).get('localized', {}).get('en_US', '')}".strip(),
                 'picture': lambda json: json.get('profilePicture', {}).get('displayImage~', {}).get('elements', [{}])[0].get('identifiers', [{}])[0].get('identifier', ''),
-                'id': lambda json: json['id']
+                'id': lambda json: json['id'],
+                'mobile': lambda json: json.get('mobile', None)
             },
             'scopes': ['r_liteprofile', 'r_emailaddress'],
         },

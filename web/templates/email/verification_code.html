@@ -1,0 +1,178 @@
+<!-- templates/email/verification_code.html -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Verify Your Email - Salesnet</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            line-height: 1.6;
+            color: #333;
+            background-color: #f4f4f4;
+            margin: 0;
+            padding: 0;
+        }
+        .container {
+            max-width: 600px;
+            margin: 40px auto;
+            background: white;
+            border-radius: 12px;
+            overflow: hidden;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+        }
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            padding: 40px 20px;
+            text-align: center;
+            color: white;
+        }
+        
+        .header img {
+            width: 50px;
+            height: 50px;
+            margin-bottom: 10px;
+        }
+
+        .header h1 {
+            margin: 0;
+            font-size: 28px;
+            font-weight: 600;
+        }
+        .content {
+            padding: 40px 30px;
+        }
+        .verification-code {
+            background: #f8f9fa;
+            border: 2px dashed #667eea;
+            border-radius: 8px;
+            padding: 30px;
+            text-align: center;
+            margin: 30px 0;
+        }
+        .code {
+            font-size: 42px;
+            font-weight: 700;
+            letter-spacing: 8px;
+            color: #667eea;
+            font-family: 'Courier New', monospace;
+            margin: 10px 0;
+        }
+        .code-label {
+            font-size: 14px;
+            color: #6c757d;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            margin-bottom: 10px;
+        }
+        .info-box {
+            background: #fff3cd;
+            border-left: 4px solid #ffc107;
+            padding: 15px 20px;
+            margin: 20px 0;
+            border-radius: 4px;
+        }
+        .info-box p {
+            margin: 0;
+            color: #856404;
+        }
+        .button {
+            display: inline-block;
+            padding: 14px 32px;
+            background: #667eea;
+            color: white;
+            text-decoration: none;
+            border-radius: 6px;
+            font-weight: 600;
+            margin: 20px 0;
+        }
+        .footer {
+            background: #f8f9fa;
+            padding: 30px;
+            text-align: center;
+            color: #6c757d;
+            font-size: 14px;
+        }
+        .footer a {
+            color: #667eea;
+            text-decoration: none;
+        }
+        .security-notice {
+            background: #d1ecf1;
+            border-left: 4px solid #0c5460;
+            padding: 15px 20px;
+            margin: 20px 0;
+            border-radius: 4px;
+        }
+        .security-notice p {
+            margin: 0;
+            color: #0c5460;
+            font-size: 14px;
+        }
+        @media only screen and (max-width: 600px) {
+            .container {
+                margin: 20px 10px;
+            }
+            .content {
+                padding: 30px 20px;
+            }
+            .code {
+                font-size: 32px;
+                letter-spacing: 6px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <img src="https://www.salesnet.ng/assets/img/us/logos/favicon.ico" alt="Salesnet Logo">
+            <h1>🔐 Email Verification</h1>
+        </div>
+        
+        <div class="content">
+            <p>Hello <strong>{{ name }}</strong>,</p>
+            
+            <p>Thank you for signing up with Salesnet! To complete your registration, please verify your email address using the code below:</p>
+            
+            <div class="verification-code">
+                <div class="code-label">Your Verification Code</div>
+                <div class="code">{{ email_verification_code }}</div>
+                <p style="margin: 10px 0 0 0; font-size: 14px; color: #6c757d;">
+                    This code expires in <strong>10 minutes</strong>
+                </p>
+            </div>
+            
+            <p>Enter this code on the verification page to complete your account setup.</p>
+            
+            <div class="info-box">
+                <p><strong>⏰ Quick Reminder:</strong> You'll also need to verify your phone number with a separate code sent via SMS.</p>
+            </div>
+            
+            <div class="security-notice">
+                <p><strong>🛡️ Security Notice:</strong> If you didn't request this verification code, please ignore this email. Your account is safe, and no changes will be made without verification.</p>
+            </div>
+            
+            <p style="margin-top: 30px;">Need help? Contact our support team at <a href="mailto:support@salesnet.ng" style="color: #667eea;">support@salesnet.ng</a></p>
+            
+            <p style="margin-top: 30px; color: #6c757d; font-size: 14px;">
+                Best regards,<br>
+                <strong>The Salesnet Team</strong>
+            </p>
+        </div>
+        
+        <div class="footer">
+            <p>© {{ year }} Salesnet. All rights reserved.</p>
+            <p style="margin-top: 10px;">
+                <a href="https://salesnet.ng">Visit our website</a> | 
+                <a href="https://salesnet.ng/customer-service/privacy">Privacy Policy</a> | 
+                <a href="https://salesnet.ng/customer-service/terms">Terms of Service</a>
+            </p>
+            <p style="margin-top: 15px; font-size: 12px; color: #999;">
+                This is an automated message. Please do not reply to this email.
+            </p>
+        </div>
+    </div>
+</body>
+</html>

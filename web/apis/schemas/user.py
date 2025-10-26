@@ -84,7 +84,7 @@ def enhanced_validation(schema):
 
                 # Sanitize input
                 data = sanitize_input(data)
-                print(data)
+                # print(data)
                 # Schema validation
                 try:
                     validate(instance=data, schema=schema)
@@ -101,6 +101,8 @@ def enhanced_validation(schema):
 
                 # Attach sanitized/validated data
                 request.validated_json = data
+                
+                # print("Validated Data:", data)
 
                 return func(*args, **kwargs)
 

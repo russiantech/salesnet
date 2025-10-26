@@ -316,7 +316,6 @@ def my_orders():
         return error_response(f"An error occurred: {str(e)}", 500)
 
 
-
 @order_bp.route('/orders/<order_id>', methods=['GET'])
 @jwt_required()
 @limiter.limit("10/second")

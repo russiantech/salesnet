@@ -1,6 +1,5 @@
 import traceback
 from flask import Flask
-from sqlalchemy import text
 from web.extensions import db, config_app, init_ext, make_available
 
 # from web.apis.models import *
