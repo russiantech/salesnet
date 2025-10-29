@@ -46,6 +46,93 @@ from web.apis.models.categories import Category, products_categories
 from web.apis import api_bp as product_bp
 
 # V4 - Refactored with Dedicated Processing Functions
+# @product_bp.route('/products', methods=['POST'])
+# @jwt_required()
+# @limiter.limit("100/minute")
+# def create_product():
+#     """Create a new product with comprehensive relationships"""
+#     try:
+        
+#         # Parse and validate request data
+#         data = parse_nested_form_data(request)
+#         current_app.logger.debug(f"Received product creation data: {data}")
+#         current_app.logger.info(f"Creating product with sections: {list(data.keys())}")
+#         current_app.logger.info(f"Form keys - values: {request.form.to_dict(flat=False)}")
+        
+#         # Validate required sections
+#         required_sections = ['basic_info', 'location', 'contact_info']
+#         if missing := [s for s in required_sections if s not in data]:
+#             return error_response(f"Missing required sections: {', '.join(missing)}", 400)
+
+#         try:
+#             validated_data = validate_product_data(data)
+#         # except ValidationError as e:
+#         #     current_app.logger.error(f"Validation error: {e}")
+#         #     return error_response(f"ValidationError: {e}", 400)
+        
+#         except ValidationError as e:
+#             current_app.logger.error(f"Validation error: {e}")
+
+#             # Build short descriptive message
+#             field_path = ".".join(str(x) for x in e.path) if e.path else "unknown field"
+#             short_message = f"Invalid values for '{field_path}': {e.message}"
+
+#             return error_response(short_message, 400)
+
+#         # Create new product instance
+#         product = Product()
+#         product.users.append(current_user)
+
+#         # Process core sections
+#         _process_basic_info(product, validated_data['basic_info'])
+#         _process_location(product, validated_data['location'])
+#         _process_contact_info(product, validated_data['contact_info'])
+        
+#         # Process optional sections
+#         if 'delivery_options' in validated_data:
+#             _process_delivery_options(product, validated_data['delivery_options'])
+            
+#         if 'promotions' in validated_data:
+#             _process_promotions(product, validated_data['promotions'])
+            
+#         if 'media' in validated_data:
+#             _process_media(product, validated_data['media'])
+            
+#         if 'attributes' in validated_data:
+#             _process_attributes(product, validated_data['attributes'])
+            
+#         if 'tags' in validated_data:
+#             _process_tags(product, validated_data['tags'])
+            
+#         if 'categories' in validated_data.get('basic_info', {}):
+#             _process_categories(product, validated_data['basic_info']['categories'])
+
+#         # Handle page association
+#         if page := get_associated_page(data.get('page_id')):
+#             product.pages.append(page)
+
+#         # Persist to database
+#         db.session.add(product)
+#         db.session.commit()
+
+#         current_app.logger.info(f"Created product {product.id}: {product.name}")
+#         return success_response(
+#             messages=f"{product.name} created successfully",
+#             data=product.get_summary(),
+#             status_code=201
+#         )
+
+#     except (IntegrityError, ValueError, Exception) as e:
+#         db.session.rollback()
+#         error_type = type(e).__name__
+#         current_app.logger.error(f"{error_type} creating product: {str(e)}")
+#         status_code = 409 if isinstance(e, IntegrityError) else 400
+#         traceback.print_exc()
+#         return error_response(f"{error_type}: {str(e)}", status_code)
+
+
+# V5 - Fixed Session Management and Data Consistency
+
 @product_bp.route('/products', methods=['POST'])
 @jwt_required()
 @limiter.limit("100/minute")
@@ -54,6 +141,7 @@ def create_product():
     try:
         # Parse and validate request data
         data = parse_nested_form_data(request)
+        current_app.logger.debug(f"Received product creation data: {data}")
         current_app.logger.info(f"Creating product with sections: {list(data.keys())}")
         
         # Validate required sections
@@ -63,26 +151,45 @@ def create_product():
 
         try:
             validated_data = validate_product_data(data)
-        # except ValidationError as e:
-        #     current_app.logger.error(f"Validation error: {e}")
-        #     return error_response(f"ValidationError: {e}", 400)
-        
         except ValidationError as e:
             current_app.logger.error(f"Validation error: {e}")
-
-            # Build short descriptive message
             field_path = ".".join(str(x) for x in e.path) if e.path else "unknown field"
             short_message = f"Invalid values for '{field_path}': {e.message}"
-
             return error_response(short_message, 400)
 
-        # Create new product instance
+        # ========== CREATE PRODUCT AND ADD TO SESSION FIRST ==========
         product = Product()
+        
+        # Process basic info BEFORE adding to session (non-relationship fields)
+        basic_info = validated_data['basic_info']
+        product.name = basic_info.get('name')
+        product.description = basic_info.get('description')
+        product.price = Decimal(str(basic_info.get('price', 0)))
+        product.stock = int(basic_info.get('stock', 0))
+        product.currency = basic_info.get('currency', "NGN")
+        product.condition = basic_info.get('condition', 'new')
+        product.listing_type = basic_info.get('listing_type', 'product')
+        product.status = basic_info.get('status', 'draft')
+        product.version = 0
+        
+        # Handle date fields
+        for field in ['available_from', 'available_to']:
+            if value := basic_info.get(field):
+                setattr(product, field, parse_datetime(value))
+        
+        # Add product to session EARLY so relationships can work
+        db.session.add(product)
+        db.session.flush()  # Get product.id without committing
+        
+        # ========== NOW PROCESS RELATIONSHIPS ==========
+        
+        # Associate with current user
         product.users.append(current_user)
-
-        # Process core sections
-        _process_basic_info(product, validated_data['basic_info'])
+        
+        # Process location
         _process_location(product, validated_data['location'])
+        
+        # Process contact info
         _process_contact_info(product, validated_data['contact_info'])
         
         # Process optional sections
@@ -101,15 +208,15 @@ def create_product():
         if 'tags' in validated_data:
             _process_tags(product, validated_data['tags'])
             
-        if 'categories' in validated_data.get('basic_info', {}):
-            _process_categories(product, validated_data['basic_info']['categories'])
+        # Process categories - fix JSON string parsing
+        if 'categories' in basic_info:
+            _process_categories(product, basic_info['categories'])
 
         # Handle page association
         if page := get_associated_page(data.get('page_id')):
             product.pages.append(page)
 
-        # Persist to database
-        db.session.add(product)
+        # Final commit
         db.session.commit()
 
         current_app.logger.info(f"Created product {product.id}: {product.name}")
@@ -126,6 +233,202 @@ def create_product():
         status_code = 409 if isinstance(e, IntegrityError) else 400
         traceback.print_exc()
         return error_response(f"{error_type}: {str(e)}", status_code)
+
+
+# ========== UPDATED PROCESSING FUNCTIONS ==========
+
+def _process_basic_info(product, basic_info):
+    """Process core product information - ONLY non-relationship fields"""
+    # This should only be called AFTER product is in session
+    product.name = basic_info.get('name', product.name)
+    product.description = basic_info.get('description', product.description)
+    product.price = Decimal(str(basic_info.get('price', product.price)))
+    product.stock = int(basic_info.get('stock', product.stock))
+    product.currency = basic_info.get('currency', product.currency or "NGN")
+    product.condition = basic_info.get('condition', product.condition or 'new')
+    product.listing_type = basic_info.get('listing_type', product.listing_type or 'product')
+    product.status = basic_info.get('status', product.status or 'published')
+    
+    # Handle date fields
+    for field in ['available_from', 'available_to']:
+        if value := basic_info.get(field):
+            setattr(product, field, parse_datetime(value))
+
+
+def _process_location(product, location_info):
+    """Process location information - product MUST be in session"""
+    def parse_coord(value):
+        try:
+            return float(value) if value not in [None, 'null', ''] else None
+        except (TypeError, ValueError):
+            return None
+
+    # Create or update location
+    if product.location:
+        loc = product.location
+    else:
+        loc = Location(product_id=product.id)
+        product.location = loc
+    
+    loc.address = location_info.get('address')
+    loc.latitude = parse_coord(location_info.get('latitude'))
+    loc.longitude = parse_coord(location_info.get('longitude'))
+    
+    # Validate at least one identifier exists
+    if not any([loc.address, loc.latitude, loc.longitude]):
+        current_app.logger.warning("Product location has no valid identifiers")
+
+
+def _process_contact_info(product, contact_info):
+    """Process contact information - product MUST be in session"""
+    # Create or update contact
+    if product.contact_info:
+        contact = product.contact_info
+    else:
+        contact = ContactInfo(product_id=product.id)
+        product.contact_info = contact
+    
+    # Use current user as fallback
+    contact.email = contact_info.get('email') or current_user.email
+    contact.phone = contact_info.get('phone') or current_user.phone
+    
+    # Handle name
+    if 'first_name' in contact_info:
+        contact.first_name = contact_info['first_name']
+    elif 'name' in contact_info:
+        contact.first_name = contact_info['name']
+    elif not contact.first_name:
+        contact.first_name = current_user.username
+
+
+def _process_delivery_options(product, delivery_options):
+    """Process delivery options"""
+    if hasattr(product, 'delivery_type'):
+        product.delivery_type = delivery_options.get('type')
+    if hasattr(product, 'delivery_radius'):
+        product.delivery_radius = delivery_options.get('radius')
+
+
+def _process_attributes(product, attributes):
+    """Process product attributes - product MUST be in session"""
+    # Clear existing attributes - now safe because product is in session
+    if product.id:
+        ProductAttribute.query.filter_by(product_id=product.id).delete()
+    
+    if not attributes:
+        return
+    
+    # Handle different input formats
+    if all(isinstance(attr, dict) for attr in attributes):
+        for attr in attributes:
+            if attr.get('key') and attr.get('value'):
+                db.session.add(ProductAttribute(
+                    product_id=product.id,
+                    key=attr['key'],
+                    value=attr['value']
+                ))
+    
+    elif all(isinstance(attr, str) for attr in attributes):
+        for attr_str in attributes:
+            if ':' in attr_str:
+                key, value = attr_str.split(':', 1)
+                if key.strip() and value.strip():
+                    db.session.add(ProductAttribute(
+                        product_id=product.id,
+                        key=key.strip(),
+                        value=value.strip()
+                    ))
+    
+    elif isinstance(attributes, str) and ':' in attributes:
+        key, value = attributes.split(':', 1)
+        if key.strip() and value.strip():
+            db.session.add(ProductAttribute(
+                product_id=product.id,
+                key=key.strip(),
+                value=value.strip()
+            ))
+    else:
+        current_app.logger.warning(f"Invalid attributes format: {attributes}")
+
+
+def _process_categories(product, category_ids):
+    """Process categories - handles JSON string and list formats"""
+    import json
+    
+    try:
+        # Handle JSON string format like '[44]'
+        if isinstance(category_ids, str):
+            category_ids = json.loads(category_ids)
+        
+        # Ensure it's a list
+        if not isinstance(category_ids, list):
+            category_ids = [category_ids]
+        
+        # Convert to integers and fetch categories
+        ids = [int(cid) for cid in category_ids if cid]
+        
+        if ids:
+            categories = Category.query.filter(Category.id.in_(ids)).all()
+            product.categories = categories
+            current_app.logger.info(f"Assigned {len(categories)} categories to product")
+        else:
+            current_app.logger.warning("No valid category IDs provided")
+            
+    except (ValueError, TypeError, json.JSONDecodeError) as e:
+        current_app.logger.error(f"Invalid category IDs: {category_ids} - {str(e)}")
+        raise ValueError(f"Invalid category IDs: {category_ids}")
+
+
+def _process_tags(product, tags_data):
+    """Process tags with get-or-create pattern"""
+    tags = []
+    for tag_data in tags_data:
+        tag, _ = get_or_create(
+            db.session, Tag,
+            defaults={'description': tag_data.get('description')},
+            name=tag_data['name']
+        )
+        tags.append(tag)
+    product.tags = tags
+
+
+def _process_promotions(product, promotion_info):
+    """Process promotions with validation"""
+    promotion_ids = [
+        int(pid) for pid in promotion_info.get('ids', []) 
+        if pid and str(pid).isdigit()
+    ]
+    
+    if promotion_ids:
+        promotions = Promotion.query.filter(
+            Promotion.id.in_(promotion_ids),
+            Promotion.end_date > datetime.now(timezone=True)
+        ).all()
+        product.promotions = promotions
+
+
+def _process_media(product, media_info):
+    """Process media uploads - product MUST be in session"""
+    # Handle media uploads
+    if media_info:
+        handle_product_media(product, media_info)
+        
+        # Process removals if present
+        if isinstance(media_info, dict):
+            removed_ids = media_info.get('removed_media_ids', [])
+            
+            if not isinstance(removed_ids, list):
+                if removed_ids is not None and removed_ids != '':
+                    removed_ids = [removed_ids]
+                else:
+                    removed_ids = []
+            
+            if removed_ids:
+                valid_ids = [int(rid) for rid in removed_ids if str(rid).isdigit()]
+                if valid_ids:
+                    handle_media_delete(valid_ids)
+
+
 
 
 # Enhance the update_product endpoint
@@ -227,166 +530,166 @@ def update_product(product_id):
 
 # Dedicated Processing Functions ----------------------------------------------
 
-def _process_basic_info(product, basic_info):
-    """Process core product information with safe field access"""
-    product.name = basic_info.get('name', product.name)
-    product.description = basic_info.get('description', product.description)
-    product.price = Decimal(str((basic_info.get('price', product.price))))
-    product.stock = int(basic_info.get('stock', product.stock))
-    product.currency = basic_info.get('currency', product.currency or "NGN")
-    product.condition = basic_info.get('condition', product.condition or 'new')  # Add default
-    product.listing_type = basic_info.get('listing_type', product.listing_type or 'product')
-    product.status = basic_info.get('status', product.status or 'published')
-    product.version = basic_info.get('version', 0)
+# def _process_basic_info(product, basic_info):
+#     """Process core product information with safe field access"""
+#     product.name = basic_info.get('name', product.name)
+#     product.description = basic_info.get('description', product.description)
+#     product.price = Decimal(str((basic_info.get('price', product.price))))
+#     product.stock = int(basic_info.get('stock', product.stock))
+#     product.currency = basic_info.get('currency', product.currency or "NGN")
+#     product.condition = basic_info.get('condition', product.condition or 'new')  # Add default
+#     product.listing_type = basic_info.get('listing_type', product.listing_type or 'product')
+#     product.status = basic_info.get('status', product.status or 'published')
+#     product.version = basic_info.get('version', 0)
 
-    # Handle date fields
-    for field in ['available_from', 'available_to']:
-        if value := basic_info.get(field):
-            setattr(product, field, parse_datetime(value))
+#     # Handle date fields
+#     for field in ['available_from', 'available_to']:
+#         if value := basic_info.get(field):
+#             setattr(product, field, parse_datetime(value))
 
-def _process_location(product, location_info):
-    """Process location information with validation"""
-    # Parse coordinates
-    def parse_coord(value):
-        try:
-            return float(value) if value not in [None, 'null', ''] else None
-        except (TypeError, ValueError):
-            return None
+# def _process_location(product, location_info):
+#     """Process location information with validation"""
+#     # Parse coordinates
+#     def parse_coord(value):
+#         try:
+#             return float(value) if value not in [None, 'null', ''] else None
+#         except (TypeError, ValueError):
+#             return None
 
-    # Create or update location
-    loc = product.location or Location()
-    loc.address = location_info.get('address')
-    loc.latitude = parse_coord(location_info.get('latitude'))
-    loc.longitude = parse_coord(location_info.get('longitude'))
+#     # Create or update location
+#     loc = product.location or Location()
+#     loc.address = location_info.get('address')
+#     loc.latitude = parse_coord(location_info.get('latitude'))
+#     loc.longitude = parse_coord(location_info.get('longitude'))
     
-    # Validate at least one identifier exists
-    if not any([loc.address, loc.latitude, loc.longitude]):
-        current_app.logger.warning("Product location has no valid identifiers")
+#     # Validate at least one identifier exists
+#     if not any([loc.address, loc.latitude, loc.longitude]):
+#         current_app.logger.warning("Product location has no valid identifiers")
     
-    product.location = loc
+#     product.location = loc
 
-def _process_contact_info(product, contact_info):
-    """Process contact information with fallbacks"""
-    # Create or update contact
-    contact = product.contact_info or ContactInfo()
+# def _process_contact_info(product, contact_info):
+#     """Process contact information with fallbacks"""
+#     # Create or update contact
+#     contact = product.contact_info or ContactInfo()
     
-    # Use current user as fallback
-    contact.email = contact_info.get('email') or current_user.email
-    contact.phone = contact_info.get('phone') or current_user.phone
+#     # Use current user as fallback
+#     contact.email = contact_info.get('email') or current_user.email
+#     contact.phone = contact_info.get('phone') or current_user.phone
     
-    # Special handling for name
-    if 'name' in contact_info:
-        contact.first_name = contact_info['name']
-    elif not contact.first_name:
-        contact.first_name = current_user.username
+#     # Special handling for name
+#     if 'name' in contact_info:
+#         contact.first_name = contact_info['name']
+#     elif not contact.first_name:
+#         contact.first_name = current_user.username
     
-    product.contact_info = contact
+#     product.contact_info = contact
 
-def _process_delivery_options(product, delivery_options):
-    """Process delivery options"""
-    product.delivery_type = delivery_options.get('type')
-    product.delivery_radius = delivery_options.get('radius')
+# def _process_delivery_options(product, delivery_options):
+#     """Process delivery options"""
+#     product.delivery_type = delivery_options.get('type')
+#     product.delivery_radius = delivery_options.get('radius')
 
-def _process_promotions(product, promotion_info):
-    """Process promotions with validation"""
-    # Extract and validate promotion IDs
-    promotion_ids = [
-        int(pid) for pid in promotion_info.get('ids', []) 
-        if pid and str(pid).isdigit()
-    ]
+# def _process_promotions(product, promotion_info):
+#     """Process promotions with validation"""
+#     # Extract and validate promotion IDs
+#     promotion_ids = [
+#         int(pid) for pid in promotion_info.get('ids', []) 
+#         if pid and str(pid).isdigit()
+#     ]
     
-    # Fetch active promotions
-    promotions = Promotion.query.filter(
-        Promotion.id.in_(promotion_ids),
-        Promotion.end_date > datetime.utcnow()
-    ).all()
+#     # Fetch active promotions
+#     promotions = Promotion.query.filter(
+#         Promotion.id.in_(promotion_ids),
+#         Promotion.end_date > datetime.utcnow()
+#     ).all()
     
-    product.promotions = promotions
+#     product.promotions = promotions
 
-def _process_media(product, media_info):
-    """Process media uploads and associations"""
-    # Handle media uploads
-    handle_product_media(product, media_info)
+# def _process_media(product, media_info):
+#     """Process media uploads and associations"""
+#     # Handle media uploads
+#     handle_product_media(product, media_info)
     
-    # # Process removals
-    if media_info and isinstance(media_info, dict):
-        removed_ids = media_info.get('removed_media_ids', [])
+#     # # Process removals
+#     if media_info and isinstance(media_info, dict):
+#         removed_ids = media_info.get('removed_media_ids', [])
         
-        # Normalize to list format for consistent processing
-        if not isinstance(removed_ids, list):
-            # Convert non-list to list only if it's non-empty/non-blank
-            if removed_ids is not None and removed_ids != '':
-                removed_ids = [removed_ids]
-            else:
-                removed_ids = []  # Set to empty list if invalid
+#         # Normalize to list format for consistent processing
+#         if not isinstance(removed_ids, list):
+#             # Convert non-list to list only if it's non-empty/non-blank
+#             if removed_ids is not None and removed_ids != '':
+#                 removed_ids = [removed_ids]
+#             else:
+#                 removed_ids = []  # Set to empty list if invalid
         
-        print(f"removed_ids - {removed_ids}")
-        if isinstance(removed_ids, list) and len(removed_ids) > 0:
-            handle_media_delete(removed_ids)
+#         print(f"removed_ids - {removed_ids}")
+#         if isinstance(removed_ids, list) and len(removed_ids) > 0:
+#             handle_media_delete(removed_ids)
 
 
-def _process_attributes(product, attributes):
-    """Process product attributes with flexible input handling"""
-    # Clear existing attributes
-    ProductAttribute.query.filter_by(product_id=product.id).delete()
+# def _process_attributes(product, attributes):
+#     """Process product attributes with flexible input handling"""
+#     # Clear existing attributes
+#     ProductAttribute.query.filter_by(product_id=product.id).delete()
     
-    # Handle different input formats
-    if not attributes:
-        return
+#     # Handle different input formats
+#     if not attributes:
+#         return
         
-    # Case 1: Array of objects
-    if all(isinstance(attr, dict) for attr in attributes):
-        for attr in attributes:
-            if attr.get('key') and attr.get('value'):
-                product.attributes.append(ProductAttribute(
-                    key=attr['key'],
-                    value=attr['value']
-                ))
+#     # Case 1: Array of objects
+#     if all(isinstance(attr, dict) for attr in attributes):
+#         for attr in attributes:
+#             if attr.get('key') and attr.get('value'):
+#                 product.attributes.append(ProductAttribute(
+#                     key=attr['key'],
+#                     value=attr['value']
+#                 ))
     
-    # Case 2: Array of strings (key:value format)
-    elif all(isinstance(attr, str) for attr in attributes):
-        for attr_str in attributes:
-            if ':' in attr_str:
-                key, value = attr_str.split(':', 1)
-                if key.strip() and value.strip():
-                    product.attributes.append(ProductAttribute(
-                        key=key.strip(),
-                        value=value.strip()
-                    ))
+#     # Case 2: Array of strings (key:value format)
+#     elif all(isinstance(attr, str) for attr in attributes):
+#         for attr_str in attributes:
+#             if ':' in attr_str:
+#                 key, value = attr_str.split(':', 1)
+#                 if key.strip() and value.strip():
+#                     product.attributes.append(ProductAttribute(
+#                         key=key.strip(),
+#                         value=value.strip()
+#                     ))
     
-    # Case 3: Single string (key:value format)
-    elif isinstance(attributes, str) and ':' in attributes:
-        key, value = attributes.split(':', 1)
-        if key.strip() and value.strip():
-            product.attributes.append(ProductAttribute(
-                key=key.strip(),
-                value=value.strip()
-            ))
+#     # Case 3: Single string (key:value format)
+#     elif isinstance(attributes, str) and ':' in attributes:
+#         key, value = attributes.split(':', 1)
+#         if key.strip() and value.strip():
+#             product.attributes.append(ProductAttribute(
+#                 key=key.strip(),
+#                 value=value.strip()
+#             ))
     
-    # Log invalid format
-    else:
-        current_app.logger.warning(f"Invalid attributes format: {attributes}")
+#     # Log invalid format
+#     else:
+#         current_app.logger.warning(f"Invalid attributes format: {attributes}")
 
 
-def _process_tags(product, tags_data):
-    """Process tags with get-or-create pattern"""
-    tags = []
-    for tag_data in tags_data:
-        tag, _ = get_or_create(
-            db.session, Tag,
-            defaults={'description': tag_data.get('description')},
-            name=tag_data['name']
-        )
-        tags.append(tag)
-    product.tags = tags
+# def _process_tags(product, tags_data):
+#     """Process tags with get-or-create pattern"""
+#     tags = []
+#     for tag_data in tags_data:
+#         tag, _ = get_or_create(
+#             db.session, Tag,
+#             defaults={'description': tag_data.get('description')},
+#             name=tag_data['name']
+#         )
+#         tags.append(tag)
+#     product.tags = tags
 
-def _process_categories(product, category_ids):
-    """Process categories with validation"""
-    try:
-        ids = [int(cid) for cid in category_ids]
-        product.categories = Category.query.filter(Category.id.in_(ids)).all()
-    except (ValueError, TypeError) as e:
-        raise ValueError(f"Invalid category IDs: {category_ids} - {str(e)}")
+# def _process_categories(product, category_ids):
+#     """Process categories with validation"""
+#     try:
+#         ids = [int(cid) for cid in category_ids]
+#         product.categories = Category.query.filter(Category.id.in_(ids)).all()
+#     except (ValueError, TypeError) as e:
+#         raise ValueError(f"Invalid category IDs: {category_ids} - {str(e)}")
 
 
 @product_bp.route('/products', methods=['GET'])
@@ -470,7 +773,7 @@ def get_business_stats(username):
         "rating": float(avg_rating)
     })
 
-# 
+# New Arrivals Endpoint
 @product_bp.route('/products/new-arrivals', methods=['GET'])
 @jwt_required(optional=True)
 @limiter.exempt

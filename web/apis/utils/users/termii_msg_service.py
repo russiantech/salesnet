@@ -293,17 +293,39 @@ def send_async_sms(app, phone_number, message, sender_id, channel, user_country=
                 "from": sender_id,
                 "sms": message,
                 "type": "plain",
-                "channel": channel,
-                "api_key": api_key
+                "channel": channel or 'generic',
+                "api_key": api_key,
+                
             }
+            
+            # Termii expects form-encoded data (application/x-www-form-urlencoded)
+            # Add Authorization header and also send api_key as query param for compatibility
+            # headers = {
+            #     'Content-Type': 'application/x-www-form-urlencoded',
+            #     'Authorization': f'Bearer {api_key}'
+            # }
+            
+            # params = {
+            #     'api_key': api_key
+            # }
+
+            # print(params, payload)
+
+            # logger.info(f"Sending SMS to {formatted_phone} via Termii")
+
+            # # Send as form data (data=) and include api_key in query params to avoid 401
+            # # response = requests.post(api_url, data=payload, params=params, headers=headers, timeout=30)
+            # response = requests.post(api_url, data=payload, params=params, headers=headers, timeout=30)
+            
+            print(api_url, payload)
             
             headers = {
                 'Content-Type': 'application/json',
                 }
             
-            logger.info(f"Sending SMS to {formatted_phone} via Termii")
-
-            response = requests.post(api_url, json=payload, headers=headers, timeout=30)
+            response = requests.request("POST", api_url, headers=headers, json=payload)
+            
+            print(response.text)
 
             if response.status_code == 200:
                 result = response.json()
@@ -409,7 +431,7 @@ def send_sms(phone_number, message, sender_id=None, channel=None, sync=False, us
         return False
 
 
-def send_verification_sms(phone_number, verification_code, user_country=None, sender_id='Termii'):
+def send_verification_sms(phone_number, verification_code, user_country=None, sender_id=None):
     """
     Send SMS verification code via Termii
     
@@ -426,6 +448,8 @@ def send_verification_sms(phone_number, verification_code, user_country=None, se
         message = f"Your {company_name} verification code is: {verification_code}. Valid for 10 minutes."
         
         logger.info(f"Attempting to send verification SMS to {phone_number}")
+        if sender_id is None:
+            sender_id = current_app.config.get('TERMII_SENDER_ID', 'smsalesnet')
         result = send_sms(phone_number, message, user_country=user_country, sender_id=sender_id)
 
         if result:

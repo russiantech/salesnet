@@ -113,9 +113,9 @@ class Config:
     DEFAULT_COUNTRY_CODE = getenv('DEFAULT_COUNTRY_CODE', '+234')  # For Nigeria
 
     # SMS Configuration (Termii)
-    TERMII_API_KEY = getenv('TERMII_API_KEY', 'your-api-key-here')
+    TERMII_API_KEY = getenv('TERMII_API_KEY', '#')
     TERMII_API_URL = getenv('TERMII_API_URL', 'https://api.ng.termii.com/api/sms/send')
-    TERMII_SENDER_ID = getenv('TERMII_SENDER_ID', 'Salesnet')
+    TERMII_SENDER_ID = getenv('TERMII_SENDER_ID', 'smsalesnet')
     TERMII_CHANNEL = getenv('TERMII_CHANNEL', 'generic')
 
 

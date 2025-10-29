@@ -1421,7 +1421,8 @@ def recover_password():
             logger.warning(f"Password recovery attempted for non-existent user: {username}")
             return success_response(
                 'If an account exists with that identifier, recovery instructions have been sent.',
-                data={"message": "Please check your email for recovery instructions."}
+                data={"message": "If an account exists with that identifier, recovery instructions have been sent."}
+                # data={"message": "Please check your email for recovery instructions."}
             )
 
         # Check user account status
@@ -1899,6 +1900,110 @@ def initiate_signup():
         return error_response(str(e))
 
 
+# @user_bp.route("/users/verify-signup", methods=['POST'])
+# @csrf.exempt
+# @limiter.limit("500 per minute")
+# @jwt_required(optional=True)
+# def verify_signup():
+#     """
+#     Step 2: Verify codes and create user account
+#     """
+#     try:
+#         user_identity = get_jwt_identity()
+#         if user_identity:
+#             return error_response("You're already signed in.")
+        
+#         data = request.get_json()
+#         if not data:
+#             return error_response("Invalid JSON data.")
+        
+#         token = data.get('token')
+#         email_code = data.get('email_code', '').upper()
+#         phone_code = data.get('phone_code', '').upper()
+        
+#         if not all([token, email_code, phone_code]):
+#             return error_response("All fields are required.")
+        
+#         # Rate limiting check
+#         client_ip = get_remote_address()
+#         attempts, allowed = redis_service.increment_rate_limit(
+#             f"verify_signup:{client_ip}", 
+#             window=300, 
+#             limit=10
+#         )
+        
+#         if not allowed:
+#             return error_response("Too many verification attempts. Please try again later.", status_code=429)
+        
+#         # Get signup data from Redis
+#         redis_key = f'signup_pending:{token}'
+#         signup_data_str = redis_clients.get(redis_key)
+        
+#         if not signup_data_str:
+#             return error_response("Verification session expired. Please sign up again.", status_code=400)
+        
+#         if isinstance(signup_data_str, bytes):
+#             signup_data_str = signup_data_str.decode('utf-8')
+        
+#         signup_data = json.loads(signup_data_str)
+        
+#         # Verify codes
+#         if signup_data['email_code'] != email_code:
+#             return error_response("Invalid email verification code.", status_code=400)
+        
+#         if signup_data['phone_code'] != phone_code:
+#             return error_response("Invalid phone verification code.", status_code=400)
+        
+#         # Both codes verified - create user
+#         role = get_or_create(db.session, Role, {'name': "user"}, name="user")[0]
+        
+#         try:
+#             user = User(
+#                 username=signup_data['username'],
+#                 email=signup_data['email'],
+#                 phone=signup_data['phone'],
+#                 name=signup_data.get('name', ''),
+#                 ip=signup_data['ip'],
+#                 isvalid_email=True,  # Email is verified
+#                 isvalid_phone=True,  # Phone is verified
+#             )
+#             user.roles.append(role)
+#             user.set_password(signup_data['password'])
+#             db.session.add(user)
+#             db.session.flush()
+#             db.session.commit()
+            
+#             # Clean up Redis data
+#             redis_clients.delete(redis_key)
+            
+#             # Send welcome email
+#             try:
+#                 emailer.welcome_email(user)
+#             except Exception as e:
+#                 logger.error(f"Failed to send welcome email: {e}")
+            
+#             response_data = user.get_summary()
+#             response_data.update({"redirect": "/auth/signin"})
+            
+#             logger.info(f"User {user.username} successfully created after verification")
+            
+#             return success_response(
+#                 "Account created successfully! You can now sign in.",
+#                 data=response_data
+#             )
+            
+#         except sa.exc.IntegrityError as e:
+#             db.session.rollback()
+#             redis_clients.delete(redis_key)
+#             logger.error(f"IntegrityError during user creation: {str(e)}")
+#             return error_response("This account information is already in use.")
+    
+#     except Exception as e:
+#         db.session.rollback()
+#         traceback.print_exc()
+#         return error_response(f"Verification failed: {str(e)}")
+
+
 @user_bp.route("/users/verify-signup", methods=['POST'])
 @csrf.exempt
 @limiter.limit("500 per minute")
@@ -1906,6 +2011,7 @@ def initiate_signup():
 def verify_signup():
     """
     Step 2: Verify codes and create user account
+    At least one of email or phone must be verified
     """
     try:
         user_identity = get_jwt_identity()
@@ -1917,11 +2023,15 @@ def verify_signup():
             return error_response("Invalid JSON data.")
         
         token = data.get('token')
-        email_code = data.get('email_code', '').upper()
-        phone_code = data.get('phone_code', '').upper()
+        email_code = data.get('email_code', '').strip().upper()
+        phone_code = data.get('phone_code', '').strip().upper()
         
-        if not all([token, email_code, phone_code]):
-            return error_response("All fields are required.")
+        if not token:
+            return error_response("Verification token is required.")
+
+        # If both email and phone are missing, reject
+        if not email_code and not phone_code:
+            return error_response("At least one of email or phone verification code is required.")
         
         # Rate limiting check
         client_ip = get_remote_address()
@@ -1945,15 +2055,28 @@ def verify_signup():
             signup_data_str = signup_data_str.decode('utf-8')
         
         signup_data = json.loads(signup_data_str)
+
+        # Verification flags
+        email_verified = False
+        phone_verified = False
         
-        # Verify codes
-        if signup_data['email_code'] != email_code:
-            return error_response("Invalid email verification code.", status_code=400)
+        # Verify email if provided
+        if email_code:
+            if signup_data['email_code'] != email_code:
+                return error_response("Invalid email verification code.", status_code=400)
+            email_verified = True
         
-        if signup_data['phone_code'] != phone_code:
-            return error_response("Invalid phone verification code.", status_code=400)
+        # Verify phone if provided
+        if phone_code:
+            if signup_data['phone_code'] != phone_code:
+                return error_response("Invalid phone verification code.", status_code=400)
+            phone_verified = True
         
-        # Both codes verified - create user
+        # If neither verified successfully (should not happen)
+        if not (email_verified or phone_verified):
+            return error_response("At least one verification code must be correct.", status_code=400)
+        
+        # Create user
         role = get_or_create(db.session, Role, {'name': "user"}, name="user")[0]
         
         try:
@@ -1963,8 +2086,8 @@ def verify_signup():
                 phone=signup_data['phone'],
                 name=signup_data.get('name', ''),
                 ip=signup_data['ip'],
-                isvalid_email=True,  # Email is verified
-                isvalid_phone=True,  # Phone is verified
+                isvalid_email=email_verified,
+                isvalid_phone=phone_verified,
             )
             user.roles.append(role)
             user.set_password(signup_data['password'])
@@ -1972,14 +2095,15 @@ def verify_signup():
             db.session.flush()
             db.session.commit()
             
-            # Clean up Redis data
+            # Clean up Redis
             redis_clients.delete(redis_key)
             
-            # Send welcome email
-            try:
-                emailer.welcome_email(user)
-            except Exception as e:
-                logger.error(f"Failed to send welcome email: {e}")
+            # Send welcome email (if email verified)
+            if email_verified:
+                try:
+                    emailer.welcome_email(user)
+                except Exception as e:
+                    logger.error(f"Failed to send welcome email: {e}")
             
             response_data = user.get_summary()
             response_data.update({"redirect": "/auth/signin"})
@@ -2001,6 +2125,7 @@ def verify_signup():
         db.session.rollback()
         traceback.print_exc()
         return error_response(f"Verification failed: {str(e)}")
+
 
 @user_bp.route("/users/resend-verification", methods=['POST'])
 @csrf.exempt
