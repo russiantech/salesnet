@@ -269,6 +269,15 @@ class ProductionConfig(Config):
     # MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER', 'Sales Support <hi@salesnet.ng>')
     # MAIL_DEBUG = 1
     
+    MAIL_SERVER = getenv('MAIL_SERVER_ZEPTOMAIL', 'smtp.zeptomail.com')
+    MAIL_PORT = int(getenv('MAIL_PORT_ZEPTOMAIL', 587))
+    MAIL_USE_TLS = getenv('MAIL_USE_TLS_ZEPTOMAIL', 'false').lower() in ('true', '1', 't')
+    MAIL_USE_SSL = getenv('MAIL_USE_SSL_ZEPTOMAIL', 'false').lower() in ('true', '1', 't')
+    MAIL_USERNAME = getenv('MAIL_USERNAME_ZEPTOMAIL')
+    MAIL_PASSWORD = getenv('MAIL_PASSWORD_ZEPTOMAIL')
+    MAIL_DEFAULT_SENDER = getenv('MAIL_DEFAULT_SENDER_ZEPTOMAIL', 'Sales Support <noreply@salesnet.ng>')
+    MAIL_DEBUG = 1
+    
     """ 
         prevents Shared Session Cookies, this can help ensure other similar browsers would 
         not have access to same first logged-in user account 
