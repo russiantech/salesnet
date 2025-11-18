@@ -440,6 +440,10 @@ def update_product(product_id):
     try:
         # product = Product.query.get_or_404(product_id)
         product = Product.get_product(product_id)
+        
+        if not product:
+            return error_response("Product not found", 404)
+    
         if current_user not in product.users:
             return error_response("Unauthorized to modify this product", 401)
 

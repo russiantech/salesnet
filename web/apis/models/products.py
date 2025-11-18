@@ -222,7 +222,7 @@ class Product(db.Model):
         """Fetch a product by ID or slug"""
         if not identifier:
             raise ValueError("Identifier cannot be empty. Must be product Id or slug")
-        print(identifier)
+        # print(identifier)
         return db.session.query(Product).filter(
             or_(Product.id == identifier, Product.slug == identifier)
         ).first()
@@ -246,7 +246,7 @@ class Product(db.Model):
     #         print(f"Error tracking view: {e}")
     #         db.session.rollback()
     #         return None
-    
+        
     def track_view(self, **kwargs):
         """Track a view for this product with automatic defaults"""
         try:
