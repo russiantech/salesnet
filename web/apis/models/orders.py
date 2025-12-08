@@ -102,20 +102,40 @@ class Order(db.Model):
             'item_count': len(self.order_items)
         }
 
+        # payment = self.payments[0] if self.payments else None
+        # tender_details = {
+        #     'method': (
+        #         f"{payment.channel}<{payment.gateway}>"
+        #         if payment and hasattr(payment, 'channel') and hasattr(payment, 'gateway')
+        #         else "Not specified"
+        #     ),
+        #     'status': (
+        #         payment.status
+        #         if payment and hasattr(payment, 'status')
+        #         else "unknown"
+        #     )
+        # } if payment else None
+        # data['payment'] = tender_details
+        
         payment = self.payments[0] if self.payments else None
-        tender_details = {
-            'method': (
-                f"{payment.channel}({payment.gateway})"
-                if payment and hasattr(payment, 'channel') and hasattr(payment, 'gateway')
-                else "Not specified"
-            ),
-            'status': (
-                payment.status
-                if payment and hasattr(payment, 'status')
-                else "unknown"
-            )
-        } if payment else None
-        data['payment'] = tender_details
+
+        tender_details = None
+
+        if payment:
+            channel = getattr(payment, "channel", None)
+            gateway = getattr(payment, "gateway", None)
+
+            # Build method string from available parts only
+            parts = [p for p in (channel, gateway) if p]
+            method = "<".join(parts) + ">" if len(parts) > 1 else (parts[0] if parts else "Not specified")
+
+            tender_details = {
+                "method": method,
+                "status": getattr(payment, "status", "unknown"),
+            }
+
+        data["payment"] = tender_details
+
         
         if kwargs.get('include_order_items', False):
             data['items'] = [item.get_summary() for item in self.order_items]

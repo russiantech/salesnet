@@ -2,10 +2,9 @@
 from datetime import datetime, timedelta, timezone
 import traceback, time
 from flask import request
-from flask_caching import logger
-from flask_jwt_extended import get_jwt_identity, jwt_required, current_user
+from flask_jwt_extended import jwt_required, current_user
 from jsonschema import ValidationError, validate
-from sqlalchemy import desc, and_, func, or_
+from sqlalchemy import desc, func
 from web.apis.models.addresses import Address
 from web.apis.models.payments import Payment
 from web.apis.models.stores import Store

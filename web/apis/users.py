@@ -160,6 +160,7 @@ def signup():
         if existing_phone:
             return error_response("This phone number is already registered, you probably should try logging in instead instead.")
 
+        # admin-only
         role = get_or_create(db.session, Role, {'name': "user"}, name="user")[0]
 
         try:
@@ -175,7 +176,6 @@ def signup():
             db.session.add(user)
             db.session.flush()
             db.session.commit()
-
 
             # Send welcome email & # Send verification email
             try:
@@ -2195,6 +2195,7 @@ def resend_verification():
     except Exception as e:
         traceback.print_exc()
         return error_response(f"Failed to resend code: {str(e)}")
+
 
 # v3
 @user_bp.route('/users', methods=['GET'])
