@@ -629,31 +629,31 @@ class Subscription(db.Model):
             
         return current_time >= end_date
 
-        def activate(self):
-            """Activate the subscription"""
-            if self.status == 'pending':
-                self.status = 'active'
-                self.start_date = func.now()
-                if self.promotion_plans:
-                    self.end_date = (self.start_date + timedelta(days=self.promotion_plans.duration_days)).replace(tzinfo=timezone.utc)
+    def activate(self):
+        """Activate the subscription"""
+        if self.status == 'pending':
+            self.status = 'active'
+            self.start_date = func.now()
+            if self.promotion_plans:
+                self.end_date = (self.start_date + timedelta(days=self.promotion_plans.duration_days)).replace(tzinfo=timezone.utc)
 
-        def expire(self):
-            """Mark subscription as expired"""
-            if self.is_expired and self.status == 'active':
-                self.status = 'expired'
+    def expire(self):
+        """Mark subscription as expired"""
+        if self.is_expired and self.status == 'active':
+            self.status = 'expired'
 
-        def cancel(self):
-            """Cancel the subscription"""
-            if self.status in ['pending', 'active']:
-                self.status = 'canceled'
+    def cancel(self):
+        """Cancel the subscription"""
+        if self.status in ['pending', 'active']:
+            self.status = 'canceled'
 
-        def __repr__(self):
-            return f"<Subscription #{self.id} | User #{self.user_id} | Entity {self.entity_type} #{self.entity_id} | Status: {self.status}>"
+    def __repr__(self):
+        return f"<Subscription #{self.id} | User #{self.user_id} | Entity {self.entity_type} #{self.entity_id} | Status: {self.status}>"
 
-        def __str__(self):
-            start_str = self.start_date.strftime('%Y-%m-%d') if self.start_date else 'N/A'
-            end_str = self.end_date.strftime('%Y-%m-%d') if self.end_date else 'N/A'
-            return f"Subscription #{self.id} for User #{self.user_id} ({start_str} - {end_str})"
+    def __str__(self):
+        start_str = self.start_date.strftime('%Y-%m-%d') if self.start_date else 'N/A'
+        end_str = self.end_date.strftime('%Y-%m-%d') if self.end_date else 'N/A'
+        return f"Subscription #{self.id} for User #{self.user_id} ({start_str} - {end_str})"
 
     def activate(self):
         if self.status == 'pending':

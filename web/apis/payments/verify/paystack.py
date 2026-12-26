@@ -295,7 +295,7 @@ def verify_paystack_payment_2(payment, transaction_id):
                 
                 db.session.commit()
                 
-                print(f"response_data -> {response_data}")
+                # print(f"response_data -> {response_data}")
                 
                 return success_response('Payment verified successfully', data={
                     'payment': {
@@ -358,16 +358,16 @@ def verify_paystack_payment_0(payment, transaction_id):
 
         verify_endpoint = f"https://api.paystack.co/transaction/verify/{transaction_id}"
         response = requests.get(verify_endpoint, headers=headers)
-        print(response.json())
+        # print(response.json())
         if response.status_code == 200:
             response_data = response.json().get('data', {})
             
-            print(
+            # print(
                 
-                response_data.get('amount'), payment.amount * 100,  # Amount in kobo
-                response_data.get('currency'), payment.currency,
-                response_data.get('reference'), payment.reference_id
-            )
+            #     response_data.get('amount'), payment.amount * 100,  # Amount in kobo
+            #     response_data.get('currency'), payment.currency,
+            #     response_data.get('reference'), payment.reference_id
+            # )
             
             # Convert amounts to float for safe comparison
             paystack_amount = float(response_data.get('amount', 0))

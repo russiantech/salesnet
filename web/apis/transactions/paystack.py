@@ -119,7 +119,7 @@ def initiate_paystack():
         return error_response("Invalid request method", status_code=405)
 
     except Exception as e:
-        print(traceback.print_exc())
+        # print(traceback.print_exc())
         return error_response(f"error: {str(e)}", status_code=500)
 
 @transact_bp.route('/transactions/callback/paystack', methods=['GET'])

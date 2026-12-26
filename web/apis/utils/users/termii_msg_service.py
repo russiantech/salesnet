@@ -317,7 +317,7 @@ def send_async_sms(app, phone_number, message, sender_id, channel, user_country=
             # # response = requests.post(api_url, data=payload, params=params, headers=headers, timeout=30)
             # response = requests.post(api_url, data=payload, params=params, headers=headers, timeout=30)
             
-            print(api_url, payload)
+            # print(api_url, payload)
             
             headers = {
                 'Content-Type': 'application/json',
@@ -325,7 +325,7 @@ def send_async_sms(app, phone_number, message, sender_id, channel, user_country=
             
             response = requests.request("POST", api_url, headers=headers, json=payload)
             
-            print(response.text)
+            # print(response.text)
 
             if response.status_code == 200:
                 result = response.json()
