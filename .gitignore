@@ -1,15 +1,10 @@
-# Byte-compiled / optimized / DLL files
+# Python bytecode and compiled files
 __pycache__/
 *.py[cod]
 *$py.class
-
-# C extensions
 *.so
 
 # Distribution / packaging
-flask_session/
-tmp/
-migrations/
 .Python
 build/
 develop-eggs/
@@ -26,23 +21,32 @@ wheels/
 .installed.cfg
 *.egg
 MANIFEST
-
-# Mine - ignore the underscore(_) in project dirctory
-_/
-*_auth.json
-
-
-# PyInstaller
-#  Usually these files are written by a python script from a templates
-#  before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
-
-# Installer logs
 pip-log.txt
 pip-delete-this-directory.txt
 
-# Unit test / coverage reports
+# Environments and secrets
+.env
+.env.*
+!.env.example
+.venv
+.venv/
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+*_auth.json
+
+# Project folders and local files
+_/
+flask_session/
+tmp/
+migrations/
+mailtest.py
+
+# Tests and coverage
 htmlcov/
 .tox/
 .coverage
@@ -54,75 +58,54 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 
-# Translations
+# Translations, logs, dumps
 *.mo
 *.pot
-
-# Django stuff:
 *.log
 *.dump
+
+# Framework files
 local_settings.py
 db.sqlite3
-
-# Flask stuff:
 instance/
 .webassets-cache
-
-# Scrapy stuff:
 .scrapy
-
-# Sphinx documentation
 docs/_build/
-
-# PyBuilder
 target/
-
-# Jupyter Notebook
-.ipynb_checkpoints
-
-# pyenv
-.python-version
-
-# celery beat schedule file
 celerybeat-schedule
 
-# SageMath parsed files
+# Tooling
+.ipynb_checkpoints
+.python-version
 *.sage.py
+.spyderproject
+.spyproject
+.ropeproject
+/site
+.mypy_cache/
+.DS_Store
+.idea
+.vercel
 
-# Environments
-.env
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
-
-# Ignore backup files
+# Backups and temporary files
 *.bak
 *.BAK
 *.BAK.py
 *.bak.py
-
-# Ignore TypeScript and TSX files ending with _<number>
+*_bak.py
+*.tmp
 *_[0-9]*.py
 *_[0-9]*.bak
 *_[0-9]*.json
-_/client_secret_google_auth.json
 
-# Ignore .txt except requirements.txt
+# Text files are ignored, except requirements and templates
 *.txt
 !requirements.txt
+!**/templates/**/*.txt
 
-# Ignore local/static test media
+# Media
 /web/static/images/products/*
 /web/static/front_pages_figma
-
-# Keep offers folder
-!/web/static/images/offers/banners/.gitkeep   # keep the folder tracked, but not files
-!/web/static/images/products/.gitkeep   # keep the folder tracked, but not files
-
-# Or ignore all media files
 *.mp4
 *.webm
 *.ogg
@@ -135,51 +118,7 @@ _/client_secret_google_auth.json
 *.gif
 # *.webp
 
-# Except production assets if needed
+# Keep these (must stay after the rules above)
 !web/static/images/branding/*
-
-# Spyder project settings
-.spyderproject
-.spyproject
-
-# Rope project settings
-.ropeproject
-
-# mkdocs documentation
-/site
-
-# mypy
-.mypy_cache/
-
-# DS Store
-.DS_Store
-
-# Pycharm
-.idea
-
-.vercel
-
-
-# 12/27/2026
-# Environment files
-.env
-.env.*
-!.env.example
-
-# Local testing files
-mailtest.py
-
-# Python
-__pycache__/
-*.py[cod]
-*.pyo
-
-# Virtual environments
-env/
-venv/
-.venv/
-
-# Temporary and backup files
-*_bak.py
-*.bak
-*.tmp
+!/web/static/images/offers/banners/.gitkeep
+!/web/static/images/products/.gitkeep
